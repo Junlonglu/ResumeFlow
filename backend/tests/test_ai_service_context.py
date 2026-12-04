@@ -105,15 +105,10 @@ class AiServiceContextBuildTest(unittest.TestCase):
         self.assertEqual(context["history"][0], {"role": "assistant", "content": "回复二"})
         self.assertEqual(context["history"][1], {"role": "user", "content": "第三轮"})
 
-    def test_context_injects_default_basic_and_placeholder_flags(self) -> None:
-        """基本信息不能只靠模型「想起来检索」：默认个人信息要随上下文下发。"""
-        resume = self._resume()
-        resume.resume_data["basics"] = {
-            "name": "Elliot",
-            "email": "zhangsan@example.com",
-            "phone": "13800000000",
-            "avatar": "",
-        }
+    def test_known_basics_for_user_returns_identity_fields_for_guard(self) -> None:
+        """默认个人信息不再随提示词每轮注入（新建简历时已预填），但仍供数值守卫作合法证据源。"""
+        from app.services.ai_chat_service import known_basics_for_user
+
         row = SimpleNamespace(
             id=62,
             title="卢俊隆",
@@ -124,20 +119,18 @@ class AiServiceContextBuildTest(unittest.TestCase):
                 "phone": "",
             },
         )
-        with (
-            patch("app.services.ai_chat_service.list_chat_messages", return_value=[]),
-            patch("app.services.ai_chat_service.resolve_default_basic", return_value=row),
-        ):
-            context = build_ai_service_context(_DbStub(pending=None), SimpleNamespace(id=1), resume)
+        with patch("app.services.ai_chat_service.resolve_default_basic", return_value=row):
+            known = known_basics_for_user(_DbStub(pending=None), 1)
 
-        self.assertEqual(context["known_basics"]["fragment_id"], 62)
-        self.assertEqual(context["known_basics"]["payload"]["name"], "卢俊隆")
-        # 头像对象名不是可写进简历的事实；空值也不下发，避免提示词里出现空字段
-        self.assertNotIn("avatar", context["known_basics"]["payload"])
-        self.assertNotIn("phone", context["known_basics"]["payload"])
-        self.assertTrue(context["basics_looks_like_template"])
-        self.assertIn("name", context["basics_placeholder_fields"])
-        self.assertIn("email", context["basics_placeholder_fields"])
+        self.assertEqual(known["fragment_id"], 62)
+        self.assertEqual(known["payload"]["name"], "卢俊隆")
+        # 头像对象名与空值不进证据
+        self.assertNotIn("avatar", known["payload"])
+        self.assertNotIn("phone", known["payload"])
+
+        with patch("app.services.ai_chat_service.list_chat_messages", return_value=[]):
+            context = build_ai_service_context(_DbStub(pending=None), SimpleNamespace(id=1), self._resume())
+        self.assertNotIn("known_basics", context)
 
 
 if __name__ == "__main__":

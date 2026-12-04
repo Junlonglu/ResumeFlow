@@ -1,5 +1,5 @@
 import type { Component } from "vue"
-import { Languages, MessageCircle, SquarePen, Stethoscope, Target, Wand2 } from "lucide-vue-next"
+import { Languages, MessageCircle, Stethoscope, Target, Wand2 } from "lucide-vue-next"
 
 /**
  * 内置技能：与 ai-service src/skills.ts 一一对应。
@@ -18,9 +18,8 @@ export interface ChatSkill {
 
 export const CHAT_SKILLS: ChatSkill[] = [
   { name: "诊断", description: "体检简历，指出最影响通过率的问题", argumentHint: "", icon: Stethoscope },
-  { name: "JD匹配", description: "拆 JD、对证据、按岗位定向改写", argumentHint: "<粘贴岗位描述>", icon: Target },
-  { name: "重写经历", description: "把一段经历改写成能被追问的条目", argumentHint: "<哪段经历>", icon: SquarePen },
-  { name: "润色", description: "只改表达，不动事实与结构", argumentHint: "<模块名，可留空>", icon: Wand2 },
+  { name: "JD匹配", description: "拆 JD、对证据、标缺口，确认后定向改写", argumentHint: "<粘贴岗位描述>", icon: Target },
+  { name: "优化改写", description: "轻修表达或分层重构经历，不编造事实", argumentHint: "<哪段经历或模块，留空=先找重点>", icon: Wand2 },
   { name: "翻译", description: "整份中英互译，结构不变", argumentHint: "<目标语言>", icon: Languages },
   { name: "开场白", description: "Boss直聘 / 微信打招呼消息", argumentHint: "", icon: MessageCircle },
 ]

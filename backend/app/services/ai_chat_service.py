@@ -68,7 +68,7 @@ from app.services.ai_task_service import create_ai_task, finish_ai_task
 from app.services.flow_points_service import precheck_flow_points
 from app.services.info_fragment_service import MAX_FRAGMENTS_PER_USER, resolve_default_basic
 from app.services.resume_normalization import localize_ai_text, strip_thinking_text
-from app.services.resume_placeholder import basics_look_like_template, is_placeholder_value, placeholder_fields
+from app.services.resume_placeholder import is_placeholder_value
 from app.services.storage.storage_service import (
     owned_object_names,
     owned_upload_total_bytes,
@@ -220,8 +220,6 @@ def build_ai_service_context(
         .order_by(AiChatMessage.id.desc())
     )
     resume_data = resume.resume_data or {}
-    basics = resume_data.get("basics") if isinstance(resume_data, dict) else None
-    known_basics = _known_basics_payload(db, user.id)
     return {
         "resume": {
             "id": resume.id,
@@ -234,11 +232,6 @@ def build_ai_service_context(
         "history": [{"role": item.role, "content": item.content} for item in history[-context_limit:]],
         # 字段清单（一行一个模块）由 core/resume_schema.py 单一维护，比整份契约省一个数量级。
         "resume_fields": schema_compact(),
-        # 默认个人信息随上下文注入：模板新建的简历 basics 是示例值，Agent 不能靠
-        # 「想起来去检索」才发现库里已有真实信息（实测 6 次检索没一次查 basic）。
-        "known_basics": known_basics,
-        "basics_placeholder_fields": placeholder_fields(basics if isinstance(basics, dict) else None),
-        "basics_looks_like_template": basics_look_like_template(basics if isinstance(basics, dict) else None),
         "pending_change": {
             "exists": pending_change is not None,
             "message_id": pending_change.id if pending_change else None,

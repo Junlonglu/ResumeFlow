@@ -16,10 +16,9 @@ from app.core.service_ticket import TicketError, TurnTicket, verify_ticket
 
 logger = logging.getLogger(__name__)
 
-# 对话回合的 feature 取值（与 ai-service 的 skill id 对齐，chat 为自由对话；
-# optimize / generate 是旧命令的遗产值，仅用于历史记录查询）。
+# 对话回合的 feature 取值（与 ai-service 的 skill id 对齐，chat 为自由对话）。
 AI_CHAT_FEATURES = frozenset(
-    {"polish", "translate", "optimize", "generate", "greeting", "diagnose", "match", "rewrite", "chat"}
+    {"diagnose", "match", "optimize", "translate", "greeting", "chat"}
 )
 
 

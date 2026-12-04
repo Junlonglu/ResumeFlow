@@ -30,7 +30,7 @@ const TASKS: AdminAiTask[] = [
     username: "alice",
     resume_id: 80,
     task_type: "ai_chat",
-    feature: "polish",
+    feature: "optimize",
     status: "success",
     model_name: "Claude Sonnet 4.5",
     model_raw_name: "claude-sonnet-4-5-20250929",
@@ -105,7 +105,7 @@ describe("AdminAiTasksPanel", () => {
 
     expect(vi.mocked(getAdminAiTasksApi).mock.calls[0][0]).toMatchObject({ page: 1, page_size: 10 })
     const text = wrapper.text()
-    expect(text).toContain("对话 · 润色")
+    expect(text).toContain("对话 · 优化改写")
     expect(text).toContain("alice")
     expect(text).toContain("Claude Sonnet 4.5")
     expect(text).toContain("成功")
@@ -176,7 +176,7 @@ describe("AdminAiTasksPanel", () => {
     vi.mocked(getAdminAiConfigsApi).mockRejectedValueOnce(new Error("模型接口 500"))
     const wrapper = await mountPanel()
 
-    expect(wrapper.text()).toContain("对话 · 润色")
+    expect(wrapper.text()).toContain("对话 · 优化改写")
     expect(wrapper.text()).not.toContain("模型接口 500")
     const modelValues = (findSelectByPlaceholder(wrapper, "全部模型").props("options") as { value: string }[]).map(
       (item) => item.value,

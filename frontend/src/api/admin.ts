@@ -49,7 +49,7 @@ export interface DashboardData {
   // cohort = 以窗口内注册用户为基数；窗口内没有新注册时后端退回全站口径（all）
   funnel: { basis: "cohort" | "all"; steps: Array<{ key: string; label: string; value: number; rate: number }> }
   failure_reasons: Array<{ reason: string; count: number; share: number }>
-  // 聚合键：对话回合（ai_chat）取 feature（polish/…/chat），其余任务取 task_type
+  // 聚合键：对话回合（ai_chat）取 feature（diagnose/match/optimize/translate/greeting/chat），其余任务取 task_type
   ai_breakdown: Array<{
     task_type: string
     total: number

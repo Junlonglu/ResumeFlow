@@ -42,7 +42,7 @@ class AiTask(Base):
     # 同一回合内第几个用量条目（0 起）。单模型回合恒为 0。
     turn_slot: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     task_type: Mapped[str] = mapped_column(String(50), index=True)
-    # 对话回合的快捷指令（polish/translate/optimize/generate/greeting/chat），
+    # 对话回合的快捷指令（diagnose/match/optimize/translate/greeting/chat），
     # 非对话任务为 NULL；功能分布按「ai_chat 行取 feature、其余行取 task_type」合并。
     feature: Mapped[Optional[str]] = mapped_column(String(30), nullable=True, index=True)
     input_data: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)

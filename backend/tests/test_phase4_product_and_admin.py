@@ -239,7 +239,7 @@ def test_admin_ai_tasks_search_and_trace_detail():
             turn_id=77701,
             turn_slot=0,
             task_type="ai_chat",
-            feature="polish",
+            feature="optimize",
             status="success",
             model_name="provider/model-fast",
             points_used=Decimal("1.50"),
@@ -276,7 +276,7 @@ def test_admin_ai_tasks_search_and_trace_detail():
             resume_id=101,
             outcome="completed",
             model="provider/model-fast",
-            prompt_versions={"rules": "v4", "skill": "polish@2"},
+            prompt_versions={"rules": "v4", "skill": "optimize@2"},
             events=[
                 {"type": "tool_call", "tool": "get_resume_context", "ok": True, "duration_ms": 42},
                 {"type": "tool_call", "tool": "propose_change", "ok": True, "duration_ms": 88},

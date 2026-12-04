@@ -24,10 +24,10 @@ describe("RESUME_SKILLS", () => {
     }
   });
 
-  it("keeps the six resume jobs", () => {
+  it("keeps the five resume jobs", () => {
     assert.deepEqual(
       RESUME_SKILLS.map((skill) => skill.id),
-      ["diagnose", "match", "rewrite", "polish", "translate", "greeting"],
+      ["diagnose", "match", "optimize", "translate", "greeting"],
     );
   });
 });
@@ -37,7 +37,8 @@ describe("findSkill", () => {
     assert.equal(findSkill("match")?.name, "JD匹配");
     assert.equal(findSkill("JD匹配")?.id, "match");
     assert.equal(findSkill("/JD匹配")?.id, "match");
-    assert.equal(findSkill("  润色 ")?.id, "polish");
+    assert.equal(findSkill("  优化改写 ")?.id, "optimize");
+    assert.equal(findSkill("optimize")?.name, "优化改写");
   });
 
   it("returns null for unknown names", () => {
@@ -54,13 +55,13 @@ describe("extractSkillCommand", () => {
   });
 
   it("keeps args empty when the user only typed the skill", () => {
-    const polish = findSkill("润色");
-    assert.ok(polish);
-    assert.deepEqual(extractSkillCommand("/润色"), { skill: polish, args: "" });
+    const optimize = findSkill("优化改写");
+    assert.ok(optimize);
+    assert.deepEqual(extractSkillCommand("/优化改写"), { skill: optimize, args: "" });
   });
 
   it("ignores natural language and unknown slashes", () => {
-    assert.equal(extractSkillCommand("帮我润色简历"), null);
+    assert.equal(extractSkillCommand("帮我优化简历"), null);
     assert.equal(extractSkillCommand("/not-a-skill 参数"), null);
     assert.equal(extractSkillCommand("/"), null);
   });

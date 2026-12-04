@@ -298,7 +298,6 @@ createAgentSession({ cwd, sessionManager: SessionManager.inMemory(cwd), resource
   - `resume_fields`：`schema_compact()` 的一行一模块字段清单
   - `context_summary`：滚动压缩摘要（超出窗口的旧消息）
   - `history`：最近 N 条消息（N 取模型定价行 `context_messages`，夹在 1..40）
-  - `known_basics`：信息库默认 basic 条目的身份字段（姓名/邮箱/电话/城市/学历/链接），模板占位值会附 `basics_placeholder_fields`，用于自动补齐而不是反问用户
   - `pending_change`：是否存在待确认变更及其摘要
 - 长对话压缩：回合结束后 `asyncio.create_task` 起后台任务，调 `/v1/task` 的 `chat_summary` 增量合并旧消息进 `ai_chat_sessions.context_summary`（配套 `summary_message_id` 记覆盖到哪条）。
 
@@ -316,15 +315,15 @@ createAgentSession({ cwd, sessionManager: SessionManager.inMemory(cwd), resource
 
 | 层 | 内容 | 量级 |
 |---|---|---|
-| 常驻 | `DEFAULT_SYSTEM_PROMPT`（`src/prompt.ts`）：唯一写入入口 `update_resume`、事实底线、信息库用法、回复风格，外加一行技能目录 | 约 660 字符 |
-| 每轮 | `buildContextPrompt()`：字段清单（一行一模块）→ 用户写作偏好 → 本轮技能正文 → 当前简历 JSON（代码块）→ 摘要 → 最近对话 → 待确认修改 | 随简历与历史变化 |
+| 常驻 | `DEFAULT_SYSTEM_PROMPT`（`src/prompt.ts`）：唯一写入入口 `update_resume`、事实底线、信息库用法、回复风格，外加一行技能目录与跨轮接力约束 | 约 490 字符 |
+| 每轮 | `buildContextPrompt()`：字段清单（一行一模块）→ 用户写作偏好 → 当前简历 JSON（代码块）→ 摘要 → 最近对话 → 待确认修改 → 本轮技能正文 | 随简历与历史变化 |
 | 按需 | 内置技能正文（`src/skills.ts`）、用户自建技能（`req.body.skills`） | 只在本轮用到时 |
 
-**顺序不是随意的**：按「常驻规则 → 字段结构 → 写作偏好 → 技能正文 → 简历 → 摘要 → 历史 → 待确认」排，稳定内容连续在前，供供应商前缀缓存命中；顺序只在 `buildContextPrompt()` 一处决定，技能正文与写作偏好通过 `options` 传入而非预先拼进 `basePrompt`。
+**顺序不是随意的**：按「常驻规则 → 字段结构 → 写作偏好 → 简历 → 摘要 → 历史 → 待确认 → 本轮技能正文」排，稳定内容连续在前、技能正文后置，换技能时不击穿前面整份简历的前缀缓存；顺序只在 `buildContextPrompt()` 一处决定，技能正文与写作偏好通过 `options` 传入而非预先拼进 `basePrompt`。
 
 - **写入契约**：`schema_compact()` 把每个模块压成一行（`work: id, company, position, …`），简历全文随上下文下发，模型照现有 JSON 的形状写字段。字段表只有 Python 一份（`core/resume_schema.py`），Node 不复制、不推断字段名；合法性由唯一的工具端点判定。
-- **内置技能（6 个）**：诊断 / JD匹配 / 重写经历 / 润色 / 翻译 / 开场白。前端点技能卡或输入 `/名称`，`extractSkillCommand()` 在服务端解析，用户消息被替换成技能自带的 `ask`，技能正文注入这一轮的系统提示词；用户用自然语言提需求时，模型按技能目录自行 `use_skill(name)` 取用。
-- **为什么要技能而不是长提示词**：技能只写「做法」（步骤、判断标准、输出形状），不重复身份与事实底线；目录常驻、正文按需，避免每轮背着 6 份 SOP。
+- **内置技能（5 个）**：诊断 / JD匹配 / 优化改写 / 翻译 / 开场白。前端点技能卡或输入 `/名称`，`extractSkillCommand()` 在服务端解析，用户消息被替换成技能自带的 `ask`，技能正文注入这一轮的系统提示词末尾；用户用自然语言提需求、或跨轮承接诊断/JD匹配/`ask_user` 回答准备改简历时，模型按技能目录自行 `use_skill(name)` 取用。
+- **为什么要技能而不是长提示词**：技能只写「做法」（步骤、判断标准、输出形状），不重复身份与事实底线；目录常驻、正文按需，避免每轮背着 5 份 SOP。
 - **用户自建技能**（`user_skills`）追加在平台规则之后，章节名 `# 用户的写作偏好`，并声明「不能覆盖上方的平台规则」，防止用户文本伪造系统级章节。
 - `prompt.ts` 仍显式覆盖 pi 的「编码助手」人设，关闭 `noContextFiles` / `noSkills`，并在传了 `resourceLoader` 后 `await loader.reload()`。
 - `taskPrompts.ts`：三类一次性任务 `generate_resume` / `import_resume` / `chat_summary`，各自 system prompt + 约束（只输出合法 JSON、禁编造事实、禁编造量化指标）。
@@ -427,7 +426,7 @@ Key 通过环境变量注入（如 `DEEPSEEK_API_KEY`），`models.json` 里只�
 - **工具不直接写库**：`update-resume`（含 `from_library`）与 `info-fragments/propose` 在 Python 侧只做校验与组装，返回 `optimized_resume_data` / `pending_info_fragments`，落库发生在用户确认之后。
 - **幂等**：`fingerprint = sha1(kind + payload)`；`basic` 例外，按身份（姓名 + 邮箱/手机）判重，否则换个求职方向就会多一条个人信息。重复保存合并标题与标签、只补空字段，不覆盖用户编辑；导入简历按条目内容判重，全部已存在时返回 400 而不是静默造重复条目。
 - **默认个人信息**：`info_fragments.is_default`（迁移 `0049_basic_default`），每个用户一条，`POST /info-fragments/{id}/default` 切换；没设置时回退「用得最多 → 最近更新」。删除默认条目会自动接替。
-- **注入 Agent**：`build_ai_service_context()` 把默认条目的身份字段（姓名/邮箱/电话/城市/学历/链接）作为 `known_basics` 下发，并给出 `basics_placeholder_fields` / `basics_looks_like_template`，让模型在模板占位值时先补 basics 而不是反问用户。检索接口的卡片也带 `is_default`。
+- **默认个人信息预填与守卫**：新建空白或模板简历时，后端 `_prefill_template_basics()` 直接用默认条目预填 `basics` 并清理模板占位值，不再每轮注入大模型提示词；数值防幻觉守卫仍通过 `known_basics_for_user()` 查库作合法证据源，检索接口的卡片也带 `is_default`。
 - **可见性**：`search_library` 只返回当前用户、`enabled` 的条目；所有端点都带 `user_id` 过滤，跨用户 `fragment_id` 按 404 处理。
 - **前端确认卡**：`ResumeAiChatPanel` 的待确认卡同时看 `optimized_resume_data` 与 `pending_info_fragments`：主按钮是「应用」（只有信息条目时叫「保存到信息库」），有简历改动时多一个次要的「逐条审阅」，另有「放弃」；两种状态的结果文案分开（修改已生效 / 信息已保存到信息库）。
 

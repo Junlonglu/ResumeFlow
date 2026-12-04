@@ -35,7 +35,7 @@ _PI_REF = "deepseek/deepseek-v4-flash-vision-exp"
 _USAGE_PAYLOAD = {
     "user_id": 7,
     "resume_id": 3,
-    "feature": "polish",
+    "feature": "optimize",
     "tool_calls": 2,
     "usage": [
         {
@@ -162,7 +162,7 @@ class AiServiceUsageEndpointTest(unittest.TestCase):
         self.assertEqual(created["task_type"], "ai_chat")
         self.assertEqual(created["resume_id"], 3)
         self.assertEqual(created["model_name"], "DeepSeek V4 Flash Vision")
-        self.assertEqual(created["feature"], "polish")
+        self.assertEqual(created["feature"], "optimize")
         self.assertEqual(created["input_data"]["pi_model_ref"], _PI_REF)
         self.assertEqual(created["input_data"]["tool_calls"], 2)
         # The per-model rates ride into the task so settle_task_flow_points

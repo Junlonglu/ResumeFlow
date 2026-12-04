@@ -129,13 +129,10 @@ export function taskTypeText(value: string): string {
 
 /** 对话回合的快捷指令文案（`ai_tasks.feature`）。 */
 const FEATURE_LABELS: Record<string, string> = {
-  polish: "对话 · 润色",
-  translate: "对话 · 翻译",
   diagnose: "对话 · 简历诊断",
   match: "对话 · JD匹配",
-  rewrite: "对话 · 重写经历",
-  optimize: "对话 · JD优化",
-  generate: "对话 · 生成",
+  optimize: "对话 · 优化改写",
+  translate: "对话 · 翻译",
   greeting: "对话 · 开场白",
   chat: "对话 · 自由交流",
 }

@@ -82,65 +82,39 @@ describe("buildContextPrompt", () => {
     assert.ok(summaryIdx !== -1 && summaryIdx < historyIdx, "summary precedes recent history");
   });
 
-  it("injects the default personal info and tells the model to replace template values", () => {
-    const prompt = buildContextPrompt(DEFAULT_SYSTEM_PROMPT, {
-      resume: { id: 1, data: { basics: { name: "Elliot", email: "zhangsan@example.com" } } },
-      known_basics: {
-        fragment_id: 62,
-        title: "卢俊隆",
-        payload: { name: "卢俊隆", email: "lujunlong631@163.com", phone: "13727784150", location: "广州" },
+  it("keeps section order: fields → preferences → resume → summary → history → pending → skill", () => {
+    const skill = findSkill("JD匹配");
+    assert.ok(skill, "skill exists");
+    const prompt = buildContextPrompt(
+      DEFAULT_SYSTEM_PROMPT,
+      {
+        resume: { id: 1, title: "前端简历", data: { basics: { name: "张三" } } },
+        resume_fields: "basics: name",
+        context_summary: "摘要",
+        history: [{ role: "user", content: "突出项目经历" }],
+        pending_change: { exists: true, message_id: 12, summary: ["强化后端项目描述"] },
       },
-      basics_placeholder_fields: ["name", "email"],
-      basics_looks_like_template: true,
-    });
-
-    assert.match(prompt, /# 已知个人信息/);
-    assert.match(prompt, /姓名：卢俊隆/);
-    assert.match(prompt, /邮箱：lujunlong631@163\.com/);
-    assert.match(prompt, /update_resume 的 basics\.fields/, "tells the model how to write it back");
-    assert.match(prompt, /不要反问用户姓名、邮箱、电话/, "no pointless question round");
-    assert.ok(
-      prompt.indexOf("# 已知个人信息") < prompt.indexOf("# 当前简历"),
-      "known basics must precede the resume (it is the reference for fixing it)",
+      {
+        skills: [{ name: "量化成果", instructions: "每条经历补一个可核验数字" }],
+        skillBody: skillPromptBlock(skill),
+      },
     );
-  });
-
-  it("keeps the resume authoritative when its basics are real", () => {
-    const prompt = buildContextPrompt(DEFAULT_SYSTEM_PROMPT, {
-      resume: { id: 1, data: { basics: { name: "张三", email: "zhangsan@real.com" } } },
-      known_basics: { fragment_id: 9, payload: { name: "旧名字", email: "old@real.com" } },
-      basics_placeholder_fields: [],
-      basics_looks_like_template: false,
-    });
-    assert.match(prompt, /# 已知个人信息/);
-    assert.match(prompt, /以简历为准/);
-    assert.doesNotMatch(prompt, /模板示例/);
-  });
-
-  it("omits the section entirely when there is no default personal info", () => {
-    const prompt = buildContextPrompt(DEFAULT_SYSTEM_PROMPT, {
-      resume: { id: 1, data: { basics: { name: "张三" } } },
-    });
-    assert.doesNotMatch(prompt, /# 已知个人信息/);
-  });
-
-  it("keeps section order: fields → resume → summary → history → pending", () => {
-    const prompt = buildContextPrompt(DEFAULT_SYSTEM_PROMPT, {
-      resume: { id: 1, title: "前端简历", data: { basics: {} } },
-      resume_fields: "basics: name",
-      context_summary: "摘要",
-      history: [{ role: "user", content: "突出项目经历" }],
-      pending_change: { exists: true, message_id: 12, summary: ["强化后端项目描述"] },
-    });
-    const indexes = ["# 字段结构", "# 当前简历", "# 更早的对话摘要", "# 最近的对话", "# 待确认的修改"].map((title) =>
-      prompt.indexOf(title),
-    );
+    const indexes = [
+      "# 怎么改",
+      "# 字段结构",
+      "# 用户的写作偏好",
+      "# 当前简历",
+      "# 更早的对话摘要",
+      "# 最近的对话",
+      "# 待确认的修改",
+      "# 本轮技能：JD匹配",
+    ].map((title) => prompt.indexOf(title));
     assert.ok(indexes.every((index) => index !== -1), "all sections present");
-    assert.deepEqual([...indexes].sort((a, b) => a - b), indexes, "sections appear in order");
+    assert.deepEqual([...indexes].sort((a, b) => a - b), indexes, "sections appear in stable-to-volatile order");
     assert.match(prompt, /用户还没确认这些改动/);
   });
 
-  it("keeps every stable section ahead of the resume for prefix caching", () => {
+  it("keeps the per-turn skill body after the resume so switching skills preserves the resume cache prefix", () => {
     const skill = findSkill("诊断");
     assert.ok(skill, "skill exists");
     const prompt = buildContextPrompt(
@@ -156,30 +130,14 @@ describe("buildContextPrompt", () => {
     );
 
     const resumeAt = prompt.indexOf("# 当前简历");
-    for (const stable of ["# 怎么改", "# 字段结构", "# 用户的写作偏好", "# 本轮技能：诊断"]) {
+    for (const stable of ["# 怎么改", "# 字段结构", "# 用户的写作偏好"]) {
       const at = prompt.indexOf(stable);
       assert.ok(at !== -1, `${stable} present`);
       assert.ok(at < resumeAt, `${stable} must precede the resume (cache-friendly order)`);
     }
-  });
-
-  it("puts the field list before the per-turn skill body and user preferences", () => {
-    const skill = findSkill("JD匹配");
-    assert.ok(skill, "skill exists");
-    const prompt = buildContextPrompt(
-      DEFAULT_SYSTEM_PROMPT,
-      { resume: { id: 1, data: { basics: { name: "张三" } } }, resume_fields: "basics: name" },
-      {
-        skills: [{ name: "量化成果", instructions: "每条经历补一个可核验数字" }],
-        skillBody: skillPromptBlock(skill),
-      },
+    assert.ok(
+      prompt.indexOf("# 本轮技能：诊断") > resumeAt,
+      "per-turn skill body follows the resume so switching skills keeps the resume cached",
     );
-
-    // 稳定度递减：字段结构（部署内恒定）→ 写作偏好（改设置才变）→ 技能正文（换技能就变）。
-    const order = ["# 怎么改", "# 字段结构", "# 用户的写作偏好", "# 本轮技能：JD匹配", "# 当前简历"].map((title) =>
-      prompt.indexOf(title),
-    );
-    assert.ok(order.every((index) => index !== -1), "all sections present");
-    assert.deepEqual([...order].sort((a, b) => a - b), order, "stable content first, per-turn skill body last");
   });
 });
