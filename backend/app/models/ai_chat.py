@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Index, JSON, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import BIGINT_PK, Base
@@ -43,6 +43,10 @@ class AiChatMessage(Base):
     attachments: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSON, nullable=True)
     suggestions: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True)
     optimized_resume_data: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    # 生成待确认快照时对应的简历版本号与改动前基线（用于跨轮叠加与期间手改三方 rebase；
+    # 进入 applied / rejected 终态时自动清空 base_resume_data 释放空间）。
+    base_revision: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    base_resume_data: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     # Agent 提议写入信息库的条目（用户确认前只挂在这条消息上，不落信息库）
     pending_info_fragments: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSON, nullable=True)
     tool_trace: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSON, nullable=True)

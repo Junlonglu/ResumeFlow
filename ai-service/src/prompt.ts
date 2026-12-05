@@ -27,7 +27,12 @@ export interface AiServiceContext {
   resume_fields?: string;
   context_summary?: string;
   history?: Array<{ role?: string; content?: string }>;
-  pending_change?: { exists?: boolean; message_id?: number | null; summary?: string[] };
+  pending_change?: {
+    exists?: boolean;
+    message_id?: number | null;
+    summary?: string[];
+    draft_diff?: Record<string, unknown>;
+  };
 }
 
 export interface ContextPromptOptions {
@@ -73,9 +78,24 @@ export function buildContextPrompt(
   }
 
   const pending = context?.pending_change;
-  if (pending?.exists && pending.summary?.length) {
-    const items = pending.summary.map((item) => `- ${item}`).join("\n");
-    parts.push(`# 待确认的修改\n${items}\n\n用户还没确认这些改动，判断「当前简历」时不要把它们算进去。`);
+  const hasDraftDiff = Boolean(
+    pending?.draft_diff && typeof pending.draft_diff === "object" && Object.keys(pending.draft_diff).length,
+  );
+  if (pending?.exists && (pending.summary?.length || hasDraftDiff)) {
+    const items = pending.summary?.length
+      ? pending.summary.map((item) => `- ${item}`).join("\n")
+      : "- 简历存在未应用的暂存修改";
+    let draftDiff = "";
+    if (hasDraftDiff) {
+      const serialized = JSON.stringify(pending.draft_diff);
+      draftDiff =
+        serialized.length <= MAX_PENDING_DRAFT_DIFF_CHARS
+          ? `\n\n暂存局部内容：\n\`\`\`json\n${serialized}\n\`\`\``
+          : "\n\n（暂存改动范围较大，详见上方摘要）";
+    }
+    parts.push(
+      `# 待确认的修改\n${items}${draftDiff}\n\n用户还没确认这些改动；继续调 update_resume 默认在此暂存上叠加，若用户明确要求放弃前轮改动请传 reset_pending: true。`,
+    );
   }
 
   const skillBody = (options?.skillBody ?? "").trim();
@@ -91,6 +111,7 @@ export interface UserSkillPayload {
 }
 
 const MAX_TOTAL_SKILL_CHARS = 8_000;
+const MAX_PENDING_DRAFT_DIFF_CHARS = 6_000;
 
 export function parseSkills(value: unknown, max = 20): UserSkillPayload[] {
   if (!Array.isArray(value)) return [];

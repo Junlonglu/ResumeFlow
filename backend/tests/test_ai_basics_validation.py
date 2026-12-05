@@ -17,20 +17,11 @@ CURRENT = {
 }
 
 
-def _history():
-    return [
-        {"role": "user", "content": "帮我把地点从广州改成深圳"},
-        {"role": "assistant", "content": "好的，我已准备好修改方案。"},
-    ]
-
-
 class ValidateBasicsFieldUpdateTest(unittest.TestCase):
     def test_valid_field_level_location_change(self):
         optimized, suggestions, issue = validate_propose_change(
             CURRENT,
             [{"section": "basics", "proposed": {"location": "深圳"}}],
-            _history(),
-            "帮我把地点从广州改成深圳",
         )
         self.assertEqual(issue, "")
         self.assertIsNotNone(optimized)
@@ -40,23 +31,10 @@ class ValidateBasicsFieldUpdateTest(unittest.TestCase):
         self.assertIn("所在城市", suggestions[0])
         self.assertIn("基本信息", suggestions[0])
 
-    def test_hallucinated_quantified_result_is_blocked(self):
-        optimized, suggestions, issue = validate_propose_change(
-            CURRENT,
-            [{"section": "basics", "proposed": {"phone": "13999999999"}}],
-            _history(),
-            "帮我把地点从广州改成深圳",
-        )
-        self.assertIsNone(optimized)
-        self.assertEqual(suggestions, [])
-        self.assertIn("量化", issue)
-
     def test_no_actual_change_is_reported(self):
         optimized, suggestions, issue = validate_propose_change(
             CURRENT,
             [{"section": "basics", "proposed": {"location": "广州"}}],
-            _history(),
-            "保持地点不变",
         )
         self.assertIsNone(optimized)
         self.assertEqual(suggestions, [])
@@ -68,7 +46,6 @@ class ValidateBasicsFieldUpdateTest(unittest.TestCase):
                 optimized, suggestions, issue = validate_propose_change(
                     CURRENT,
                     [{"section": "basics", "proposed": basics}],
-                    _history(),
                 )
                 self.assertIsNone(optimized)
                 self.assertEqual(suggestions, [])

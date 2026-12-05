@@ -9,6 +9,14 @@ from app.services.ai_chat_service import build_ai_service_context
 class _PendingStub:
     id = 42
     suggestions = ["建议一", "建议二"]
+    base_revision = None
+    base_resume_data = None
+    optimized_resume_data = {
+        "basics": {"name": "张三", "title": "高级后端工程师"},
+        "skills": [{"name": "Python"}],
+        "work": [{"company": "某厂"}],
+        "custom_sections": [{"id": "sec1", "title": "荣誉"}],
+    }
 
 
 class _DbStub:
@@ -41,12 +49,6 @@ class AiServiceContextBuildTest(unittest.TestCase):
             },
             template_config={},
         )
-
-    def setUp(self) -> None:
-        # 默认个人信息要查库；这些用例只验证上下文字段，统一当作「没有信息库」。
-        patcher = patch("app.services.ai_chat_service.resolve_default_basic", return_value=None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def _history(self, *items: tuple[str, str]) -> list[SimpleNamespace]:
         return [SimpleNamespace(role=role, content=text) for role, text in items]
@@ -84,7 +86,13 @@ class AiServiceContextBuildTest(unittest.TestCase):
         with patch("app.services.ai_chat_service.list_chat_messages", return_value=[]):
             context = build_ai_service_context(_DbStub(pending=_PendingStub()), SimpleNamespace(id=1), resume)
 
-        self.assertEqual(context["pending_change"], {"exists": True, "message_id": 42, "summary": ["建议一", "建议二"]})
+        self.assertTrue(context["pending_change"]["exists"])
+        self.assertEqual(context["pending_change"]["message_id"], 42)
+        self.assertEqual(context["pending_change"]["summary"], ["已修改：基本信息（求职方向）"])
+        self.assertEqual(
+            context["pending_change"]["draft_diff"],
+            {"basics": {"title": "高级后端工程师"}},
+        )
 
     def test_context_clips_history_to_limit(self) -> None:
         resume = self._resume()
@@ -105,32 +113,46 @@ class AiServiceContextBuildTest(unittest.TestCase):
         self.assertEqual(context["history"][0], {"role": "assistant", "content": "回复二"})
         self.assertEqual(context["history"][1], {"role": "user", "content": "第三轮"})
 
-    def test_known_basics_for_user_returns_identity_fields_for_guard(self) -> None:
-        """默认个人信息不再随提示词每轮注入（新建简历时已预填），但仍供数值守卫作合法证据源。"""
-        from app.services.ai_chat_service import known_basics_for_user
-
-        row = SimpleNamespace(
-            id=62,
-            title="卢俊隆",
-            payload={
-                "name": "卢俊隆",
-                "email": "lujunlong631@163.com",
-                "avatar": "avatar/1_x.jpg",
-                "phone": "",
+    def test_pending_change_context_includes_rebased_draft_diff_and_omits_when_fully_overridden(self) -> None:
+        """待确认暂存下发局部 draft_diff；期间手改后自动 rebase，全撞车归零则不下发。"""
+        base_data = {
+            "basics": {"name": "张三", "location": "广州"},
+            "summary": {"content": "旧简介"},
+        }
+        pending_msg = SimpleNamespace(
+            id=88,
+            suggestions=["已修改：基本信息（所在城市）", "已修改：个人简介内容"],
+            optimized_resume_data={
+                "basics": {"name": "张三", "location": "深圳"},
+                "summary": {"content": "AI 新简介"},
             },
+            base_revision=1,
+            base_resume_data=base_data,
         )
-        with patch("app.services.ai_chat_service.resolve_default_basic", return_value=row):
-            known = known_basics_for_user(_DbStub(pending=None), 1)
-
-        self.assertEqual(known["fragment_id"], 62)
-        self.assertEqual(known["payload"]["name"], "卢俊隆")
-        # 头像对象名与空值不进证据
-        self.assertNotIn("avatar", known["payload"])
-        self.assertNotIn("phone", known["payload"])
-
+        # 用户手改了 location 为北京（撞车），没改 summary（保留 AI 改动）
+        resume = SimpleNamespace(
+            id=1,
+            title="后端简历",
+            revision=2,
+            resume_data={"basics": {"name": "张三", "location": "北京"}, "summary": {"content": "旧简介"}},
+        )
         with patch("app.services.ai_chat_service.list_chat_messages", return_value=[]):
-            context = build_ai_service_context(_DbStub(pending=None), SimpleNamespace(id=1), self._resume())
-        self.assertNotIn("known_basics", context)
+            ctx = build_ai_service_context(_DbStub(pending=pending_msg), SimpleNamespace(id=1), resume)
+
+        self.assertTrue(ctx["pending_change"]["exists"])
+        self.assertEqual(ctx["pending_change"]["draft_diff"], {"summary": {"content": "AI 新简介"}})
+
+        # 若用户把 summary 也手改了（全部撞车归零），不再注入待确认修改
+        resume_all_edited = SimpleNamespace(
+            id=1,
+            title="后端简历",
+            revision=3,
+            resume_data={"basics": {"name": "张三", "location": "北京"}, "summary": {"content": "用户新简介"}},
+        )
+        with patch("app.services.ai_chat_service.list_chat_messages", return_value=[]):
+            ctx_empty = build_ai_service_context(_DbStub(pending=pending_msg), SimpleNamespace(id=1), resume_all_edited)
+        self.assertFalse(ctx_empty["pending_change"]["exists"])
+        self.assertEqual(ctx_empty["pending_change"]["summary"], [])
 
 
 if __name__ == "__main__":

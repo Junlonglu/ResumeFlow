@@ -24,16 +24,21 @@ from app.schemas.ai_chat import AiChatMessageOut
 from app.services.ai.token_usage import build_token_usage
 from app.services.ai_chat.changes import (
     _claim_pending_message,
-    _unverified_numeric_claims,
+    effective_pending_snapshot,
+    extract_pending_draft_diff,
+    merge_pending_info_fragments,
     merge_section_update,
+    rebase_pending_snapshot,
     resolve_chat_change,
     tool_issue_category,
     validate_propose_change,
 )
 from app.services.ai_chat.common import (
+    ACTION_APPLIED,
     ACTION_APPLYING,
     ACTION_NONE,
     ACTION_PENDING,
+    ACTION_REJECTED,
     ACTION_STALE,
     ACTION_SUPERSEDED,
     _attachment_data,
@@ -66,9 +71,7 @@ from app.services.ai_config_service import (
 from app.services.ai_service_client import ai_service_chat_events, ai_service_task_result
 from app.services.ai_task_service import create_ai_task, finish_ai_task
 from app.services.flow_points_service import precheck_flow_points
-from app.services.info_fragment_service import MAX_FRAGMENTS_PER_USER, resolve_default_basic
 from app.services.resume_normalization import localize_ai_text, strip_thinking_text
-from app.services.resume_placeholder import is_placeholder_value
 from app.services.storage.storage_service import (
     owned_object_names,
     owned_upload_total_bytes,
@@ -125,6 +128,26 @@ def _attachment_budget_issue(db: Session, user_id: int, attachments: list[dict[s
     )
 
 
+def latest_pending_message(
+    db: Session,
+    user_id: int,
+    resume_id: int,
+    session_id: int | None = None,
+) -> AiChatMessage | None:
+    """查询当前会话最新一条待确认助手消息（含简历或信息库提案）。"""
+    if db is None or not hasattr(db, "scalar"):
+        return None
+    filters = [
+        AiChatMessage.user_id == user_id,
+        AiChatMessage.resume_id == resume_id,
+        AiChatMessage.role == "assistant",
+        AiChatMessage.action_status == ACTION_PENDING,
+    ]
+    if session_id is not None:
+        filters.append(AiChatMessage.session_id == session_id)
+    return db.scalar(select(AiChatMessage).where(*filters).order_by(AiChatMessage.id.desc()))
+
+
 def _save_assistant_message(
     db: Session,
     session: AiChatSession,
@@ -137,30 +160,114 @@ def _save_assistant_message(
     pending_questions: list[dict[str, Any]] | None = None,
     timing: dict[str, Any] | None = None,
     pending_info_fragments: list[dict[str, Any]] | None = None,
+    *,
+    reset_pending: bool = False,
+    reverted: bool = False,
+    base_revision: int | None = None,
+    base_resume_data: dict[str, Any] | None = None,
 ) -> AiChatMessageOut:
     reply = strip_thinking_text(localize_ai_text(reply or "")).strip()
-    has_proposal = bool(optimized_resume_data or pending_info_fragments)
-    if has_proposal:
-        # 同一会话只允许存在一条待确认提案：新的方案一落地，旧的就失效。
-        # 否则用户停留在旧提案上点「应用」，会把之后的新结果整份覆盖回去（RF-006）。
-        db.execute(
-            update(AiChatMessage)
-            .where(
-                AiChatMessage.session_id == session.id,
-                AiChatMessage.action_status == ACTION_PENDING,
+    fresh_resume = db.get(Resume, resume.id) if hasattr(db, "get") else None
+    current_resume = fresh_resume or resume
+
+    prev_pending = latest_pending_message(db, user.id, resume.id, session.id)
+    final_resume_data = optimized_resume_data
+    final_suggestions = list(suggestions or [])
+    final_fragments = list(pending_info_fragments or [])
+    final_base_revision: int | None = base_revision
+    final_base_resume_data: dict[str, Any] | None = (
+        deepcopy(base_resume_data) if isinstance(base_resume_data, dict) else None
+    )
+
+    if reverted:
+        # 仅撤销简历暂存：若前轮还带着未保存的信息库提案，继承到本轮新卡片避免连带丢失。
+        if prev_pending is not None:
+            prev_fragments = getattr(prev_pending, "pending_info_fragments", None)
+            if prev_fragments:
+                final_fragments = merge_pending_info_fragments(prev_fragments, final_fragments)
+        final_resume_data = None
+        if final_fragments:
+            db.execute(
+                update(AiChatMessage)
+                .where(
+                    AiChatMessage.session_id == session.id,
+                    AiChatMessage.user_id == user.id,
+                    AiChatMessage.resume_id == resume.id,
+                    AiChatMessage.action_status == ACTION_PENDING,
+                )
+                .values(action_status=ACTION_SUPERSEDED, update_time=datetime.now())
+                .execution_options(synchronize_session=False)
             )
-            .values(action_status=ACTION_SUPERSEDED, update_time=datetime.now())
-            .execution_options(synchronize_session=False)
-        )
+            final_suggestions = [str(item.get("title") or "信息") for item in final_fragments]
+        else:
+            # 既无简历修改也无信息库提案：把上一条未确认提案标 rejected，不生成空待确认卡。
+            db.execute(
+                update(AiChatMessage)
+                .where(
+                    AiChatMessage.session_id == session.id,
+                    AiChatMessage.user_id == user.id,
+                    AiChatMessage.resume_id == resume.id,
+                    AiChatMessage.action_status == ACTION_PENDING,
+                )
+                .values(
+                    action_status=ACTION_REJECTED,
+                    base_resume_data=None,
+                    pending_info_fragments=None,
+                    update_time=datetime.now(),
+                )
+                .execution_options(synchronize_session=False)
+            )
+            final_suggestions = []
+    else:
+        has_new_proposal = bool(final_resume_data or final_fragments)
+        if has_new_proposal and not reset_pending and prev_pending is not None:
+            # 继承上一条 pending 未保存的信息库提案，避免新改简历把旧信息库提案误伤。
+            prev_fragments = getattr(prev_pending, "pending_info_fragments", None)
+            if prev_fragments:
+                final_fragments = merge_pending_info_fragments(prev_fragments, final_fragments)
+            # 若本轮只存了信息库、未改简历，顺手继承上一条仍有效的简历暂存。
+            if final_resume_data is None and prev_pending.optimized_resume_data:
+                effective_prev, effective_suggestions = effective_pending_snapshot(prev_pending, current_resume)
+                if effective_prev is not None:
+                    final_resume_data = effective_prev
+                    final_suggestions = effective_suggestions
+                    final_base_revision = getattr(current_resume, "revision", None)
+                    final_base_resume_data = deepcopy(current_resume.resume_data or {})
+
+        if final_resume_data is not None:
+            if final_base_resume_data is None:
+                # 兜底（无工具透传基线的直调场景）：保证版本号与底稿来自同一份 current_resume，绝不跨版本混配。
+                final_base_revision = getattr(current_resume, "revision", None)
+                final_base_resume_data = deepcopy(current_resume.resume_data or {})
+            elif final_base_revision is None:
+                final_base_revision = getattr(current_resume, "revision", None)
+
+        if has_new_proposal or (reset_pending and prev_pending is not None):
+            # 同一会话只允许存在一条待确认提案：新方案落地后旧提案标 superseded（保留 base_resume_data 供重新生成恢复）。
+            db.execute(
+                update(AiChatMessage)
+                .where(
+                    AiChatMessage.session_id == session.id,
+                    AiChatMessage.user_id == user.id,
+                    AiChatMessage.resume_id == resume.id,
+                    AiChatMessage.action_status == ACTION_PENDING,
+                )
+                .values(action_status=ACTION_SUPERSEDED, update_time=datetime.now())
+                .execution_options(synchronize_session=False)
+            )
+
+    has_proposal = bool(final_resume_data or final_fragments)
     assistant_message = AiChatMessage(
         session_id=session.id,
         user_id=user.id,
         resume_id=resume.id,
         role="assistant",
         content=reply,
-        suggestions=suggestions,
-        optimized_resume_data=optimized_resume_data,
-        pending_info_fragments=pending_info_fragments or None,
+        suggestions=final_suggestions,
+        optimized_resume_data=final_resume_data,
+        base_revision=final_base_revision if final_resume_data is not None else None,
+        base_resume_data=final_base_resume_data if final_resume_data is not None else None,
+        pending_info_fragments=final_fragments or None,
         tool_trace=tool_trace or None,
         timing=timing or None,
         pending_questions=pending_questions or None,
@@ -188,13 +295,7 @@ def build_ai_service_context(
 
     Mirrors the shape FastAPI reads from MySQL: resume snapshot, the recent chat
     history (capped at ``settings.ai_service_context_messages``) and the
-    outstanding pending-change summary. ``summary`` is the rolling compaction of
-    everything up to ``summary_message_id`` — injected so long conversations keep
-    their early context. ``session_id`` scopes both the history and the pending
-    change to one conversation: a proposal staged in another chat must never leak
-    into this turn's context. The AI service renders this into the system prompt and
-    never touches MySQL itself, keeping the Node session stateless while MySQL
-    remains the single source of truth.
+    outstanding pending-change summary + localized draft diff.
     """
     context_limit = limit or max(1, min(int(settings.ai_service_context_messages or 12), 40))
     history = list_chat_messages(
@@ -209,7 +310,7 @@ def build_ai_service_context(
         AiChatMessage.user_id == user.id,
         AiChatMessage.resume_id == resume.id,
         AiChatMessage.role == "assistant",
-        AiChatMessage.action_status == "pending",
+        AiChatMessage.action_status == ACTION_PENDING,
         AiChatMessage.optimized_resume_data.is_not(None),
     ]
     if session_id is not None:
@@ -220,6 +321,19 @@ def build_ai_service_context(
         .order_by(AiChatMessage.id.desc())
     )
     resume_data = resume.resume_data or {}
+
+    pending_payload: dict[str, Any] = {"exists": False, "message_id": None, "summary": []}
+    if pending_change is not None:
+        effective_pending, effective_summary = effective_pending_snapshot(pending_change, resume)
+        if effective_pending is not None:
+            draft_diff = extract_pending_draft_diff(resume_data, effective_pending)
+            pending_payload = {
+                "exists": True,
+                "message_id": pending_change.id,
+                "summary": effective_summary or list(pending_change.suggestions or []),
+                "draft_diff": draft_diff,
+            }
+
     return {
         "resume": {
             "id": resume.id,
@@ -232,63 +346,8 @@ def build_ai_service_context(
         "history": [{"role": item.role, "content": item.content} for item in history[-context_limit:]],
         # 字段清单（一行一个模块）由 core/resume_schema.py 单一维护，比整份契约省一个数量级。
         "resume_fields": schema_compact(),
-        "pending_change": {
-            "exists": pending_change is not None,
-            "message_id": pending_change.id if pending_change else None,
-            "summary": pending_change.suggestions if pending_change else [],
-        },
+        "pending_change": pending_payload,
     }
-
-
-def known_basics_for_user(db: Session, user_id: int) -> dict[str, Any]:
-    """默认个人信息的证据形态（身份字段）。校验守卫与提示词注入共用一份。"""
-    return _known_basics_payload(db, user_id) or {}
-
-
-def library_evidence_for_user(db: Session, user_id: int) -> list[dict[str, Any]]:
-    """当前用户已启用的信息库条目载荷，作为数值防幻觉守卫的合法证据源。"""
-    if db is None or not hasattr(db, "scalars"):
-        return []
-    try:
-        from app.models.info_fragment import InfoFragment
-
-        payloads = list(
-            db.scalars(
-                select(InfoFragment.payload)
-                .where(InfoFragment.user_id == user_id, InfoFragment.enabled.is_(True))
-                .order_by(InfoFragment.update_time.desc())
-                .limit(MAX_FRAGMENTS_PER_USER)
-            )
-        )
-        return [payload for payload in payloads if isinstance(payload, dict)]
-    except Exception:
-        logger.warning("读取用户 %s 信息库证据失败，数值守卫将跳过信息库证据", user_id, exc_info=True)
-        return []
-
-
-def _known_basics_payload(db: Session, user_id: int) -> dict[str, Any] | None:
-    """默认个人信息的可下发形态：只给「身份」字段。
-
-    title / status / expected_salary 是求职意向，随岗位变，从信息库带进简历只会
-    让旧方向渗到新简历里；身份字段（姓名、联系方式、城市、学历）才是每份简历
-    都一样的部分。头像存的是对象名，不是可写进简历的事实，一并去掉。
-    """
-    row = resolve_default_basic(db, user_id)
-    if row is None:
-        return None
-    identity_keys = ("name", "phone", "email", "location", "highest_degree", "website", "github")
-    payload: dict[str, Any] = {}
-    for key in identity_keys:
-        value = (row.payload or {}).get(key)
-        if not isinstance(value, str) or not value.strip():
-            continue
-        if is_placeholder_value(key, value):
-            # 信息库也可能是从模板简历提来的示例值，别把它当事实下发。
-            continue
-        payload[key] = value.strip()
-    if not payload:
-        return None
-    return {"fragment_id": row.id, "title": row.title, "payload": payload}
 
 
 def _context_message_limit(model_config) -> int:
@@ -487,6 +546,7 @@ async def _stream_ai_service_reply(
     model_override: dict[str, Any] | None = None,
     skills: list[dict[str, str]] | None = None,
     trigger: str = "free_text",
+    restored_message_id: int | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """代理单轮对话流并在 result 事件时落库助手消息（发送与重新生成共用）。"""
     context_limit = _context_message_limit(model_config)
@@ -555,6 +615,16 @@ async def _stream_ai_service_reply(
                     if isinstance(pending_fragments, list)
                     else None
                 )
+                extra_save_kwargs: dict[str, Any] = {}
+                if isinstance(pending, dict):
+                    if pending.get("reset_pending"):
+                        extra_save_kwargs["reset_pending"] = True
+                    if pending.get("reverted"):
+                        extra_save_kwargs["reverted"] = True
+                    if isinstance(pending.get("base_revision"), int):
+                        extra_save_kwargs["base_revision"] = pending.get("base_revision")
+                    if isinstance(pending.get("base_resume_data"), dict):
+                        extra_save_kwargs["base_resume_data"] = pending.get("base_resume_data")
                 if isinstance(pending, dict) and pending.get("optimized_resume_data"):
                     assistant = _save_assistant_message(
                         db,
@@ -568,6 +638,7 @@ async def _stream_ai_service_reply(
                         pending_questions=pending_questions,
                         timing=timing,
                         pending_info_fragments=pending_info_fragments,
+                        **extra_save_kwargs,
                     )
                 else:
                     assistant = _save_assistant_message(
@@ -582,6 +653,7 @@ async def _stream_ai_service_reply(
                         pending_questions=pending_questions,
                         timing=timing,
                         pending_info_fragments=pending_info_fragments,
+                        **extra_save_kwargs,
                     )
                 # 窗口外积压够了就在后台压缩成滚动摘要（下轮生效），不阻塞本回合。
                 # 计数失败只丢一次调度，不能把已收完的回复变成 error 事件。
@@ -594,12 +666,17 @@ async def _stream_ai_service_reply(
                     )
                 except Exception:
                     logger.warning("schedule chat summary failed", exc_info=True)
+                result_data: dict[str, Any] = {
+                    "assistant_message": assistant.model_dump(mode="json"),
+                    "user_message_id": getattr(user_message, "id", None),
+                }
+                if restored_message_id is not None and hasattr(db, "get"):
+                    restored_row = db.get(AiChatMessage, restored_message_id)
+                    if restored_row is not None:
+                        result_data["resolved_message"] = _message_out(restored_row).model_dump(mode="json")
                 yield {
                     "type": "result",
-                    "data": {
-                        "assistant_message": assistant.model_dump(mode="json"),
-                        "user_message_id": getattr(user_message, "id", None),
-                    },
+                    "data": result_data,
                 }
             else:
                 yield event
@@ -825,6 +902,19 @@ async def _regenerate_turn(
         flag_modified(user_message, "attachments")
         db.add(user_message)
 
+    deleted_had_pending = bool(
+        db.scalar(
+            select(AiChatMessage.id)
+            .where(
+                AiChatMessage.session_id == user_message.session_id,
+                AiChatMessage.user_id == user.id,
+                AiChatMessage.resume_id == resume.id,
+                AiChatMessage.id > user_message.id,
+                AiChatMessage.action_status == ACTION_PENDING,
+            )
+            .limit(1)
+        )
+    )
     db.execute(
         delete(AiChatMessage).where(
             AiChatMessage.session_id == user_message.session_id,
@@ -833,6 +923,28 @@ async def _regenerate_turn(
             AiChatMessage.id > user_message.id,
         )
     )
+    restored_message_id: int | None = None
+    if deleted_had_pending:
+        # 删掉的后续消息里曾有 pending：若此前紧邻的提案是被它取代的 superseded，恢复为 pending，
+        # 让重新生成时仍能接着上一轮暂存叠加而不丢失前轮修改。
+        prev_proposal = db.scalar(
+            select(AiChatMessage)
+            .where(
+                AiChatMessage.session_id == user_message.session_id,
+                AiChatMessage.user_id == user.id,
+                AiChatMessage.resume_id == resume.id,
+                AiChatMessage.role == "assistant",
+                AiChatMessage.id < user_message.id,
+                AiChatMessage.action_status.in_((ACTION_SUPERSEDED, ACTION_APPLIED, ACTION_REJECTED)),
+            )
+            .order_by(AiChatMessage.id.desc())
+            .limit(1)
+        )
+        if prev_proposal is not None and prev_proposal.action_status == ACTION_SUPERSEDED:
+            prev_proposal.action_status = ACTION_PENDING
+            prev_proposal.update_time = datetime.now()
+            db.add(prev_proposal)
+            restored_message_id = int(prev_proposal.id)
     session = get_or_create_chat_session(db, user.id, resume.id, user_message.session_id)
     if session.summary_message_id is not None and int(session.summary_message_id) >= int(user_message.id):
         session.context_summary = None
@@ -844,7 +956,16 @@ async def _regenerate_turn(
 
     yield {"type": "start", "data": {"user_message_id": user_message.id}}
     async for event in _stream_ai_service_reply(
-        db, user, resume, session, user_message, model_config, model_override, skills, trigger="regenerate"
+        db,
+        user,
+        resume,
+        session,
+        user_message,
+        model_config,
+        model_override,
+        skills,
+        trigger="regenerate",
+        restored_message_id=restored_message_id,
     ):
         yield event
 

@@ -26,22 +26,13 @@ def _validate_single(
     current_data,
     section,
     proposed,
-    history=None,
-    user_message="",
-    *,
+    *_unused,
     removed_ids=None,
-    known_basics=None,
 ):
     entry = {"section": section, "proposed": proposed}
     if removed_ids is not None:
         entry["removed_ids"] = removed_ids
-    return validate_propose_change(
-        current_data,
-        [entry],
-        history,
-        user_message,
-        known_basics=known_basics,
-    )
+    return validate_propose_change(current_data, [entry])
 
 
 class ValidateSectionUpdateTest(unittest.TestCase):
@@ -83,62 +74,6 @@ class ValidateSectionUpdateTest(unittest.TestCase):
         self.assertIsNone(merged)
         self.assertIn("title", issue)
         self.assertIn("name", issue)
-
-    def test_contact_fields_from_library_count_as_evidence(self):
-        """信息库里的手机号/邮箱是既有事实，不应被当成「未提供的量化结果」。"""
-        known = {
-            "fragment_id": 62,
-            "title": "卢俊隆",
-            "payload": {"name": "卢俊隆", "phone": "13727784150", "email": "lujunlong631@163.com"},
-        }
-        merged, suggestions, issue = _validate_single(
-            CURRENT,
-            "basics",
-            {"phone": "13727784150", "email": "lujunlong631@163.com", "location": "广州"},
-            [{"role": "user", "content": "按信息库把基本信息补上"}],
-            "按信息库把基本信息补上",
-            known_basics=known,
-        )
-        self.assertEqual(issue, "")
-        self.assertEqual(merged["basics"]["phone"], "13727784150")
-        self.assertEqual(merged["basics"]["email"], "lujunlong631@163.com")
-        self.assertIn("基本信息", suggestions[0])
-
-    def test_contact_number_not_in_library_is_still_blocked(self):
-        known = {"fragment_id": 62, "payload": {"name": "卢俊隆", "phone": "13727784150"}}
-        merged, suggestions, issue = _validate_single(
-            CURRENT,
-            "basics",
-            {"phone": "13999999999"},
-            [{"role": "user", "content": "改一下手机号"}],
-            "改一下手机号",
-            known_basics=known,
-        )
-        self.assertIsNone(merged)
-        self.assertIn("量化", issue)
-
-    def test_fabricated_number_in_prose_is_still_blocked(self):
-        merged, suggestions, issue = _validate_single(
-            CURRENT,
-            "summary",
-            {"content": "主导秒杀系统，支撑 12 万 QPS"},
-            [{"role": "user", "content": "把简介写强一点"}],
-            "把简介写强一点",
-        )
-        self.assertIsNone(merged)
-        self.assertIn("量化", issue)
-
-    def test_hallucinated_quantified_result_is_blocked(self):
-        merged, suggestions, issue = _validate_single(
-            CURRENT,
-            "work",
-            [{"id": "work_1", "start_date": "2023-2024"}],
-            [{"role": "user", "content": "把 A 公司经历的时间跨度改一下"}],
-            "把 A 公司经历的时间跨度改一下",
-        )
-        self.assertIsNone(merged)
-        self.assertEqual(suggestions, [])
-        self.assertIn("量化", issue)
 
     def test_no_actual_change_is_reported(self):
         merged, suggestions, issue = _validate_single(
@@ -205,8 +140,6 @@ class ValidateProposeChangeTest(unittest.TestCase):
                 {"section": "work", "proposed": [{"id": "work_1", "position": "实习"}]},
                 {"section": "basics", "proposed": {"location": "深圳"}},
             ],
-            _history(),
-            "把 A 公司经历改成实习，并换到深圳",
         )
         self.assertEqual(issue, "")
         self.assertEqual(merged["work"][0]["position"], "实习")
@@ -221,8 +154,6 @@ class ValidateProposeChangeTest(unittest.TestCase):
                 {"section": "work", "proposed": [{"id": "work_1", "position": "实习"}]},
                 {"section": "work", "proposed": [{"id": "work_2", "position": "高级前端"}]},
             ],
-            _history(),
-            "改成两个不同岗位",
         )
         self.assertEqual(issue, "")
         self.assertEqual(merged["work"][0]["position"], "实习")
@@ -232,8 +163,6 @@ class ValidateProposeChangeTest(unittest.TestCase):
         merged, suggestions, issue = validate_propose_change(
             CURRENT,
             [{"section": "skills", "proposed": [{"name": "前端", "items": ["Vue"]}]}],
-            _history(),
-            "补一下技能",
         )
         self.assertIsNone(merged)
         self.assertIn("items", issue)
@@ -241,95 +170,162 @@ class ValidateProposeChangeTest(unittest.TestCase):
     def test_empty_scoped_updates_are_rejected(self):
         for updates in (None, [], [{"section": "nope", "proposed": [{"id": "x"}]}]):
             with self.subTest(updates=updates):
-                merged, suggestions, issue = validate_propose_change(CURRENT, updates, _history())
+                merged, suggestions, issue = validate_propose_change(CURRENT, updates)
                 self.assertIsNone(merged)
                 self.assertEqual(suggestions, [])
                 self.assertTrue(issue)
-
-    def test_hallucinated_number_inside_propose_is_blocked(self):
-        merged, suggestions, issue = validate_propose_change(
-            CURRENT,
-            [{"section": "work", "proposed": [{"id": "work_1", "start_date": "2030-2032"}]}],
-            [{"role": "user", "content": "把经历时间改一下"}],
-            "把经历时间改一下",
-        )
-        self.assertIsNone(merged)
-        self.assertEqual(suggestions, [])
-        self.assertIn("量化", issue)
 
     def test_no_detectable_change_is_reported(self):
         merged, suggestions, issue = validate_propose_change(
             CURRENT,
             [{"section": "summary", "proposed": {"content": "五年前端经验"}}],
-            _history(),
         )
         self.assertIsNone(merged)
         self.assertEqual(suggestions, [])
         self.assertIn("变化", issue)
 
-    def test_multimodal_attachments_exempt_numeric_guard(self):
-        merged, suggestions, issue = validate_propose_change(
-            CURRENT,
-            [{"section": "summary", "proposed": {"content": "2024 年主导核心重构，接口吞吐提升 42%"}}],
-            [{"role": "user", "content": "把这张截图里的成绩写进简介"}],
-            "把这张截图里的成绩写进简介",
-            attachments=[{"kind": "image", "object_name": "chat/u1/demo.png"}],
-        )
-        self.assertEqual(issue, "")
-        self.assertIsNotNone(merged)
-        self.assertIn("42%", merged["summary"]["content"])
 
-    def test_pydantic_image_attachment_exempts_but_non_image_does_not(self):
-        from app.schemas.ai_chat import AiChatAttachment
+class PendingRebaseAndDiffTest(unittest.TestCase):
+    def test_rebase_preserves_unconflicted_ai_section_while_user_edit_wins_conflict(self):
+        """AI 改了项目+实习，期间用户手改了项目亮点：项目亮点保留手改，项目 tech_stack 与实习改动全部保留。"""
+        from app.services.ai_chat.changes import rebase_pending_snapshot
 
-        image_att = AiChatAttachment(url="https://cdn.example.com/a.png", content_type="image/png")
-        merged, _, issue = validate_propose_change(
-            CURRENT,
-            [{"section": "summary", "proposed": {"content": "2024 年主导核心重构，接口吞吐提升 42%"}}],
-            [{"role": "user", "content": "把这张截图里的成绩写进简介"}],
-            "把这张截图里的成绩写进简介",
-            attachments=[image_att],
-        )
-        self.assertEqual(issue, "")
-        self.assertIsNotNone(merged)
+        base = {
+            "projects": [{"id": "project_1", "name": "商城", "tech_stack": "Redis, Go", "highlights": ["旧亮点"]}],
+            "work": [{"id": "work_1", "company": "A 公司", "position": "实习", "highlights": ["旧实习"]}],
+        }
+        pending = {
+            "projects": [{"id": "project_1", "name": "商城", "tech_stack": "Go, Redis", "highlights": ["AI 亮点"]}],
+            "work": [{"id": "work_1", "company": "A 公司", "position": "实习", "highlights": ["AI 实习亮点"]}],
+        }
+        current = {
+            "projects": [{"id": "project_1", "name": "商城", "tech_stack": "Redis, Go", "highlights": ["用户手改亮点"]}],
+            "work": [{"id": "work_1", "company": "A 公司", "position": "实习", "highlights": ["旧实习"]}],
+        }
 
-        for non_image in (
-            AiChatAttachment(url="https://cdn.example.com/a.pdf", content_type="application/pdf"),
-            {"url": "https://cdn.example.com/a.pdf", "content_type": "application/pdf"},
-            {"url": "https://cdn.example.com/raw"},
-        ):
-            with self.subTest(attachment=non_image):
-                blocked, _, err = validate_propose_change(
-                    CURRENT,
-                    [{"section": "summary", "proposed": {"content": "2024 年主导核心重构，接口吞吐提升 42%"}}],
-                    [{"role": "user", "content": "润色一下简介"}],
-                    "润色一下简介",
-                    attachments=[non_image],
-                )
-                self.assertIsNone(blocked)
-                self.assertIn("量化", err)
+        rebased = rebase_pending_snapshot(base, pending, current)
+        self.assertEqual(rebased["projects"][0]["highlights"], ["用户手改亮点"], "冲突字段以用户手改为准")
+        self.assertEqual(rebased["projects"][0]["tech_stack"], "Go, Redis", "未冲突字段保留 AI 改动")
+        self.assertEqual(rebased["work"][0]["highlights"], ["AI 实习亮点"], "未碰过的模块完整保留 AI 改动")
 
-    def test_library_evidence_counts_as_numeric_evidence(self):
-        merged, suggestions, issue = validate_propose_change(
-            CURRENT,
-            [{"section": "summary", "proposed": {"content": "优化核心链路，吞吐提升 35%"}}],
-            [{"role": "user", "content": "用我信息库里的成果润色一下简介"}],
-            "用我信息库里的成果润色一下简介",
-            library_evidence=[{"name": "核心链路优化", "highlights": ["系统吞吐提升 35%"]}],
-        )
-        self.assertEqual(issue, "")
-        self.assertIsNotNone(merged)
-        self.assertIn("35%", merged["summary"]["content"])
+    def test_rebase_merges_nested_custom_section_items_independently(self):
+        """同一自定义模块下，AI 改条目 1、用户手改条目 2，两者互不冲突全部保留。"""
+        from app.services.ai_chat.changes import rebase_pending_snapshot
 
-    def test_rejected_numeric_claim_names_unverified_tokens(self):
-        merged, suggestions, issue = validate_propose_change(
-            CURRENT,
-            [{"section": "summary", "proposed": {"content": "支撑 12 万 QPS，降低 88% 延迟"}}],
-            [{"role": "user", "content": "帮我把简介写得更有说服力"}],
-            "帮我把简介写得更有说服力",
-        )
-        self.assertIsNone(merged)
-        self.assertIn("88%", issue)
+        base = {
+            "custom_sections": [
+                {
+                    "id": "custom_1",
+                    "title": "竞赛经历",
+                    "preset_type": "competitions",
+                    "items": [
+                        {"id": "c_1", "name": "蓝桥杯", "award": "省二"},
+                        {"id": "c_2", "name": "ACM", "award": "铜奖"},
+                    ],
+                }
+            ]
+        }
+        pending = {
+            "custom_sections": [
+                {
+                    "id": "custom_1",
+                    "title": "竞赛经历",
+                    "preset_type": "competitions",
+                    "items": [
+                        {"id": "c_1", "name": "蓝桥杯", "award": "国一"},
+                        {"id": "c_2", "name": "ACM", "award": "铜奖"},
+                    ],
+                }
+            ]
+        }
+        current = {
+            "custom_sections": [
+                {
+                    "id": "custom_1",
+                    "title": "竞赛经历",
+                    "preset_type": "competitions",
+                    "items": [
+                        {"id": "c_1", "name": "蓝桥杯", "award": "省二"},
+                        {"id": "c_2", "name": "ACM", "award": "银奖"},
+                    ],
+                }
+            ]
+        }
+
+        rebased = rebase_pending_snapshot(base, pending, current)
+        items = rebased["custom_sections"][0]["items"]
+        self.assertEqual(items[0]["award"], "国一")
+        self.assertEqual(items[1]["award"], "银奖")
+
+    def test_rebase_respects_user_edit_over_ai_delete_and_allocates_new_id_on_add_collision(self):
+        from app.services.ai_chat.changes import rebase_pending_snapshot
+
+        base = {"awards": [{"id": "award_1", "name": "旧奖"}]}
+        # AI 删了 award_1 并新增 award_2
+        pending = {"awards": [{"id": "award_2", "name": "AI 新奖"}]}
+        # 用户手改了 award_1 且自己也新增了 award_2
+        current = {"awards": [{"id": "award_1", "name": "用户改过的奖"}, {"id": "award_2", "name": "用户新奖"}]}
+
+        rebased = rebase_pending_snapshot(base, pending, current)
+        names = [item["name"] for item in rebased["awards"]]
+        self.assertEqual(names, ["用户改过的奖", "用户新奖", "AI 新奖"])
+        ids = [item["id"] for item in rebased["awards"]]
+        self.assertEqual(len(set(ids)), 3, "撞 id 时自动分配新 id")
+
+    def test_extract_pending_draft_diff_only_includes_changed_entries(self):
+        from app.services.ai_chat.changes import extract_pending_draft_diff
+
+        pending = {
+            **CURRENT,
+            "basics": {**CURRENT["basics"], "location": "深圳"},
+            "work": [
+                {"id": "work_1", "company": "A 公司", "position": "高级后端", "start_date": "2020-2021"},
+            ],
+        }
+        diff = extract_pending_draft_diff(CURRENT, pending)
+        self.assertEqual(diff["basics"], {"location": "深圳"})
+        self.assertEqual(diff["work"]["items"], [{"id": "work_1", "company": "A 公司", "position": "高级后端", "start_date": "2020-2021"}])
+        self.assertEqual(diff["work"]["removed_ids"], ["work_2"])
+        self.assertNotIn("summary", diff)
+        self.assertNotIn("projects", diff)
+
+    def test_merge_pending_info_fragments_deduplicates_preserving_order(self):
+        from app.services.ai_chat.changes import merge_pending_info_fragments
+
+        a = [{"kind": "award", "title": "蓝桥杯", "payload": {"name": "蓝桥杯"}}]
+        b = [
+            {"kind": "award", "title": "蓝桥杯", "payload": {"name": "蓝桥杯"}},
+            {"kind": "project", "title": "商城", "payload": {"name": "商城"}},
+        ]
+        merged = merge_pending_info_fragments(a, b)
+        self.assertEqual([item["title"] for item in merged], ["蓝桥杯", "商城"])
+
+    def test_rebase_nested_layout_dict_when_base_omits_key(self):
+        from app.services.ai_chat.changes import rebase_pending_snapshot
+
+        base = {"layout": {"section_order": ["basics", "work"]}}
+        pending = {"layout": {"section_order": ["basics", "work"], "section_titles": {"work": "职业履历"}}}
+        current = {"layout": {"section_order": ["basics", "work"], "section_titles": {"basics": "基本资料"}}}
+
+        rebased = rebase_pending_snapshot(base, pending, current)
+        self.assertEqual(rebased["layout"]["section_titles"], {"basics": "基本资料", "work": "职业履历"})
+
+    def test_layout_title_and_hidden_changes_produce_suggestions(self):
+        from app.services.ai_chat.changes import _actual_change_suggestions
+
+        before = {"layout": {"section_order": ["basics", "work"], "section_titles": {}, "hidden_sections": []}}
+        after = {
+            "layout": {
+                "section_order": ["basics", "work"],
+                "section_titles": {"work": "职业履历"},
+                "hidden_sections": ["awards"],
+                "field_labels": {"phone": "手机"},
+            }
+        }
+        suggestions = _actual_change_suggestions(before, after)
+        self.assertIn("已修改：模块标题", suggestions)
+        self.assertIn("已修改：模块显示状态", suggestions)
+        self.assertIn("已修改：字段显示名称", suggestions)
 
 
 if __name__ == "__main__":

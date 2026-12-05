@@ -23,7 +23,7 @@
 - **不写操作流程**。「怎么写 STAR」「怎么拆 JD」在技能里；常驻只留一句「写法需求按技能执行」，附技能目录。
 - **不重复工具描述**。工具用途写在 `description` 与 `parameters` 里，提示词只强调「改简历只有一个入口」。
 
-`# 当前简历` 是模型唯一的事实来源。简历为空时它会退化成一行「（还没有内容，标题：xxx）」，模型据此先问再写。新建空白或模板简历时，后端 `_prefill_template_basics()` 已自动把信息库默认 `basic` 条目填入 `basics`，因此每轮对话不再向大模型下发 `# 已知个人信息`；后端数值防幻觉守卫仍通过 `known_basics_for_user()` 查库作合法证据源。
+`# 当前简历` 是模型唯一的事实来源。简历为空时它会退化成一行「（还没有内容，标题：xxx）」，模型据此先问再写。新建空白或模板简历时，后端 `_prefill_template_basics()` 已自动把信息库默认 `basic` 条目填入 `basics`，因此每轮对话不再向大模型下发 `# 已知个人信息`。
 
 ### 2.1 章节顺序按「稳定 → 易变」严格排（提示词缓存）
 
@@ -114,12 +114,12 @@ interface ResumeSkill {
 
 | 工具 | 参数 | 端点 | 结果去向 |
 |---|---|---|---|
-| `update_resume` | `changes[]`、`from_library[]` | `POST /api/ai/service/tool/update-resume` | `state.pendingChange` |
+| `update_resume` | `changes[]`、`from_library[]`、`reset_pending?` | `POST /api/ai/service/tool/update-resume` | `state.pendingChange` |
 | `ask_user` | `questions[]`（≤3） | — | `state.askedQuestions` |
 | `search_library` | `query`、`kinds?`、`limit?`（≤20） | `GET …/info-fragments/search` | 直接回给模型 |
 | `save_library` | `items[]` | `POST …/info-fragments/propose` | `state.pendingFragments` |
 | `use_skill` | `name` | — | 技能正文 |
-| `web_search` | `query` | `POST …/search-evidence` | 直接回给模型；仅当配置 `SEARCH_PROVIDER` 时注册 |
+| `web_search` | `query` | — | 直接回给模型；仅当配置 `SEARCH_PROVIDER` 时注册 |
 
 ### 4.1 `update_resume` 的形状
 
@@ -137,7 +137,7 @@ interface ResumeSkill {
 - `section` 是九个模块之一：`basics` / `summary` / `education` / `skills` / `work` / `projects` / `awards` / `custom_sections` / `layout`。
 - `basics`、`summary`、`layout` 是对象模块，用 `fields`；其余是列表模块，用 `items`（带 `id` 是改，不带是新增）与 `removed_ids`。
 - `toUpdates()` 把两者归一成后端的 `updates` 形状（`{section, proposed}`），空 change 直接丢弃——避免「提交了但没改任何东西」。
-- 后端一次处理：`from_library` 先导入 → 按 id 合并模块 → 跑一次数值守卫 → 返回 `optimized_resume_data` + `suggestions`，**不落库**。
+- 后端一次处理：自动选择基线（跨轮未确认有效暂存先经 `rebase_pending_snapshot()` 保护手改，或 `reset_pending=true` 退回真实简历）→ `from_library` 先导入 → 按 id 合并模块 → 返回 `optimized_resume_data` + `suggestions` + `base_revision`（若净变化还原为原简历则返回 `reverted: true`），**不落库**。
 
 ### 4.2 `TurnState`
 

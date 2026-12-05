@@ -24,19 +24,19 @@ from app.schemas.ai import (
     AiServiceTraceRequest,
     AiServiceUsageEntry,
     AiServiceUsageRequest,
-    SearchEvidenceRequest,
     UpdateResumeRequest,
 )
 from app.schemas.info_fragment import ServiceProposeFragmentsRequest
 from app.services import info_fragment_service
 from app.services.ai.token_usage import build_token_usage
-from app.services.ai_chat_service import (
-    known_basics_for_user,
-    library_evidence_for_user,
-    list_chat_messages,
+from app.services.ai_chat.changes import (
+    _actual_change_suggestions,
+    effective_pending_snapshot,
+    rebase_pending_snapshot,
     tool_issue_category,
     validate_propose_change,
 )
+from app.services.ai_chat_service import latest_pending_message
 from app.services.ai_config_service import get_ai_config_by_model_ref
 from app.services.ai_task_service import (
     BILLING_BILLED,
@@ -52,7 +52,6 @@ from app.services.info_fragment_service import (
     validate_proposals,
 )
 from app.services.resume_service import get_resume
-from app.services.search_evidence_service import get_recent_search_evidence, store_search_evidence
 
 router = APIRouter()
 
@@ -64,54 +63,57 @@ def service_update_resume(
     db: Session = Depends(get_db),
     ticket: TurnTicket = Depends(require_turn_ticket),
 ):
-    """Agent 的唯一写入端点：信息库导入 + 模块改动，一次合并、一次校验。"""
+    """Agent 的唯一写入端点：支持跨轮暂存叠加与手改三方 rebase，合并校验后返回待确认快照。"""
     guard_turn_scope(ticket, user_id=payload.user_id, resume_id=payload.resume_id, request=request)
     get_resume_fn = _pkg_attr("get_resume", get_resume)
     import_fragments_fn = _pkg_attr("import_info_fragments", import_info_fragments)
-    list_messages_fn = _pkg_attr("list_chat_messages", list_chat_messages)
-    search_evidence_fn = _pkg_attr("get_recent_search_evidence", get_recent_search_evidence)
 
     resume = get_resume_fn(db, payload.user_id, payload.resume_id)
     if payload.session_id is None:
-        # 不回落「最近活跃会话」：两个标签页交叉提问时，回落会把别人的上下文
-        # 当成这一轮的历史喂给数值守卫，误拦/误放都无从复现（RF-014）。
         raise AppException("工具回调缺少 session_id，无法确定本轮对话上下文", 400)
-    data: dict[str, Any] = deepcopy(payload.base_resume_data or resume.resume_data or {})
-    labels: list[str] = []
+
+    real_resume_data: dict[str, Any] = deepcopy(resume.resume_data or {})
+    cur_rev = getattr(resume, "revision", None)
+    if payload.reset_pending:
+        base_data: dict[str, Any] = deepcopy(real_resume_data)
+    elif payload.base_resume_data is not None:
+        if (
+            payload.origin_revision is not None
+            and cur_rev is not None
+            and int(payload.origin_revision) != int(cur_rev)
+            and isinstance(payload.origin_resume_data, dict)
+        ):
+            # 同轮两次调用之间若用户手改保存了简历，先把前一次暂存 rebase 到最新简历上再叠加。
+            base_data = rebase_pending_snapshot(
+                payload.origin_resume_data, payload.base_resume_data, real_resume_data
+            )
+        else:
+            base_data = deepcopy(payload.base_resume_data)
+    else:
+        prev_pending = latest_pending_message(db, payload.user_id, payload.resume_id, payload.session_id)
+        effective_prev, _ = effective_pending_snapshot(prev_pending, resume)
+        base_data = deepcopy(effective_prev) if effective_prev is not None else deepcopy(real_resume_data)
+
+    data: dict[str, Any] = deepcopy(base_data)
+    import_labels: list[str] = []
 
     if payload.from_library:
         data, added, _rows = import_fragments_fn(
             db, payload.user_id, resume, payload.from_library, base_data=data
         )
-        labels.extend(f"导入信息库：{label}" for label in added)
+        import_labels.extend(f"导入信息库：{label}" for label in added)
 
     if payload.updates:
-        chat_rows = list_messages_fn(
-            db, payload.user_id, payload.resume_id, limit=40, session_id=payload.session_id
-        )
-        history = [{"role": item.role, "content": item.content} for item in chat_rows]
-        latest_user = next((item for item in reversed(chat_rows) if getattr(item, "role", None) == "user"), None)
-        user_message = (getattr(latest_user, "content", None) or "") if latest_user is not None else ""
-        turn_attachments = [
-            a.model_dump() if hasattr(a, "model_dump") else a
-            for a in (getattr(latest_user, "attachments", None) or [])
-        ]
-        merged, suggestions, issue = validate_propose_change(
+        merged, _step_suggestions, issue = validate_propose_change(
             data,
             payload.updates,
-            history,
-            user_message,
-            search_evidence=search_evidence_fn(payload.user_id, payload.resume_id),
-            known_basics=known_basics_for_user(db, payload.user_id),
-            attachments=turn_attachments,
-            library_evidence=library_evidence_for_user(db, payload.user_id),
+            diff_base_data=real_resume_data,
         )
         if issue:
             return success({"ok": False, "category": tool_issue_category(issue), "retryable": False, "reason": issue})
         data = merged or data
-        labels.extend(suggestions)
 
-    if not labels:
+    if data == base_data and not import_labels:
         return success(
             {
                 "ok": False,
@@ -120,24 +122,32 @@ def service_update_resume(
                 "reason": "这次改动没有产生实际内容变化，请检查要改的条目或字段。",
             }
         )
-    return success({"ok": True, "optimized_resume_data": data, "suggestions": labels})
 
+    # 叠加后恰好还原成真实简历（例如第 1 轮广州→深圳，第 2 轮改回广州）：不报错，撤销旧暂存。
+    if data == real_resume_data:
+        return success(
+            {
+                "ok": True,
+                "reverted": True,
+                "suggestions": ["已撤销待确认修改"],
+            }
+        )
 
-@router.post("/service/tool/search-evidence")
-def service_search_evidence(
-    payload: SearchEvidenceRequest,
-    request: Request,
-    ticket: TurnTicket = Depends(require_turn_ticket),
-):
-    """记录 web_search 结果作为本轮数值防幻觉守卫的外部证据（仅内存 TTL）。"""
-    guard_turn_scope(ticket, user_id=payload.user_id, resume_id=payload.resume_id, request=request)
-    stored = store_search_evidence(
-        payload.user_id,
-        payload.resume_id,
-        payload.query,
-        [item.model_dump() for item in payload.results],
+    diff_labels = _actual_change_suggestions(real_resume_data, data)
+    labels: list[str] = []
+    for label in [*import_labels, *diff_labels]:
+        if label and label not in labels:
+            labels.append(label)
+
+    return success(
+        {
+            "ok": True,
+            "optimized_resume_data": data,
+            "suggestions": labels,
+            "base_revision": cur_rev,
+            "base_resume_data": real_resume_data,
+        }
     )
-    return success({"ok": True, "stored": stored})
 
 
 def _fragment_card(row) -> dict[str, Any]:

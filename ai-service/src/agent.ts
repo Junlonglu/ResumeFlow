@@ -172,11 +172,6 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
   const searchTool = isSearchEnabled(config)
     ? createWebSearchTool({
         fetch: globalThis.fetch,
-        fastapiBaseUrl: config.fastapiBaseUrl,
-        serviceToken: config.serviceToken,
-        turnTicket: input.turnTicket,
-        userId,
-        resumeId,
         provider: config.searchProvider as "bocha" | "tavily",
         apiKey: config.searchApiKey,
         baseUrl: config.searchBaseUrl,

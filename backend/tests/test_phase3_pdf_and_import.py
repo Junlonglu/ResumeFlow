@@ -26,9 +26,7 @@ from app.core.exceptions import AppException, register_exception_handlers
 from app.core.security import get_current_user
 from app.models.ai_config import AiModelConfig
 from app.models.resume import Resume
-from app.schemas.ai_chat import AiChatAttachment
 from app.schemas.resume import ResumeCreate, default_resume_data, default_template_config
-from app.services.ai_chat_service import _unverified_numeric_claims
 from app.services.ai_config_service import (
     AiRuntimeConfig,
     get_catalog_capabilities_sync,
@@ -592,34 +590,6 @@ class CodeReviewSecurityAndRegressionTest(unittest.TestCase):
             )
         finally:
             db.close()
-
-    def test_unverified_numeric_claims_accepts_pydantic_image_and_rejects_non_image(self):
-        base_payload = {
-            "resume": {"resume_data": {"summary": {"content": "后端工程师"}}},
-            "history": [],
-            "user_message": "优化简介",
-        }
-        proposed = {"summary": {"content": "核心接口 QPS 提升 99%"}}
-
-        # Pydantic AiChatAttachment with image content_type exempts check.
-        img_claims = _unverified_numeric_claims(
-            {**base_payload, "attachments": [AiChatAttachment(url="https://cdn.example.com/s.png", content_type="image/png")]},
-            proposed,
-        )
-        self.assertEqual(img_claims, set())
-
-        # Non-image attachment (PDF / bare URL) must NOT bypass anti-hallucination guard.
-        pdf_claims = _unverified_numeric_claims(
-            {**base_payload, "attachments": [AiChatAttachment(url="https://cdn.example.com/a.pdf", content_type="application/pdf")]},
-            proposed,
-        )
-        self.assertIn("99%", pdf_claims)
-
-        bare_claims = _unverified_numeric_claims(
-            {**base_payload, "attachments": [{"url": "https://cdn.example.com/unknown"}]},
-            proposed,
-        )
-        self.assertIn("99%", bare_claims)
 
     def test_format_share_time_extreme_year_9999_does_not_crash(self):
         formatted = format_share_time(datetime(9999, 12, 31))

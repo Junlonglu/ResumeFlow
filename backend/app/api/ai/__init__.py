@@ -18,7 +18,6 @@ from app.services.ai_task_service import create_ai_task, finish_ai_task
 from app.services.info_fragment_service import import_fragments as import_info_fragments
 from app.services.resume_normalization import normalize_resume_data
 from app.services.resume_service import get_resume
-from app.services.search_evidence_service import get_recent_search_evidence
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -30,7 +29,6 @@ __all__ = [
     "settings",
     "get_resume",
     "list_chat_messages",
-    "get_recent_search_evidence",
     "import_info_fragments",
     "create_ai_task",
     "finish_ai_task",

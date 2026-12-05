@@ -92,7 +92,12 @@ describe("buildContextPrompt", () => {
         resume_fields: "basics: name",
         context_summary: "摘要",
         history: [{ role: "user", content: "突出项目经历" }],
-        pending_change: { exists: true, message_id: 12, summary: ["强化后端项目描述"] },
+        pending_change: {
+          exists: true,
+          message_id: 12,
+          summary: ["强化后端项目描述"],
+          draft_diff: { summary: { content: "暂存简介" } },
+        },
       },
       {
         skills: [{ name: "量化成果", instructions: "每条经历补一个可核验数字" }],
@@ -112,6 +117,9 @@ describe("buildContextPrompt", () => {
     assert.ok(indexes.every((index) => index !== -1), "all sections present");
     assert.deepEqual([...indexes].sort((a, b) => a - b), indexes, "sections appear in stable-to-volatile order");
     assert.match(prompt, /用户还没确认这些改动/);
+    assert.match(prompt, /暂存局部内容/);
+    assert.match(prompt, /"content":"暂存简介"/);
+    assert.match(prompt, /reset_pending: true/);
   });
 
   it("keeps the per-turn skill body after the resume so switching skills preserves the resume cache prefix", () => {
@@ -139,5 +147,31 @@ describe("buildContextPrompt", () => {
       prompt.indexOf("# 本轮技能：诊断") > resumeAt,
       "per-turn skill body follows the resume so switching skills keeps the resume cached",
     );
+  });
+
+  it("renders pending section when summary is empty but draft_diff exists, and caps oversized draft_diff", () => {
+    const promptWithDiffOnly = buildContextPrompt(DEFAULT_SYSTEM_PROMPT, {
+      resume: { id: 1, data: { basics: { name: "张三" } } },
+      pending_change: {
+        exists: true,
+        message_id: 7,
+        summary: [],
+        draft_diff: { layout: { section_titles: { work: "职业履历" } } },
+      },
+    });
+    assert.match(promptWithDiffOnly, /# 待确认的修改/);
+    assert.match(promptWithDiffOnly, /"职业履历"/);
+
+    const promptWithHugeDiff = buildContextPrompt(DEFAULT_SYSTEM_PROMPT, {
+      resume: { id: 1, data: { basics: { name: "张三" } } },
+      pending_change: {
+        exists: true,
+        message_id: 8,
+        summary: ["已修改：工作经历（翻译）"],
+        draft_diff: { summary: { content: "A".repeat(7000) } },
+      },
+    });
+    assert.match(promptWithHugeDiff, /暂存改动范围较大，详见上方摘要/);
+    assert.doesNotMatch(promptWithHugeDiff, /A{100}/);
   });
 });

@@ -126,7 +126,10 @@ def resume_chat_messages(
         get_chat_session(db, current_user.id, resume.id, session_id)
     list_messages_fn = _pkg_attr("list_chat_messages", list_chat_messages)
     return success(
-        [item.model_dump() for item in list_messages_fn(db, current_user.id, resume_id, session_id=session_id)]
+        [
+            item.model_dump()
+            for item in list_messages_fn(db, current_user.id, resume_id, session_id=session_id, resume=resume)
+        ]
     )
 
 

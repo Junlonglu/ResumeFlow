@@ -70,7 +70,7 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
    - system prompt：请求自带 `system_prompt`，否则 `buildContextPrompt(DEFAULT_SYSTEM_PROMPT, context)`（`src/prompt.ts`）
    - 注册工具并跑 pi-agent 单轮推理，流式产出事件（`emit` 回调 → `src/server.ts` 的 `sendEvent` 写 NDJSON 行）。**工具白名单写死在这里**：`update_resume`、`ask_user`、`search_library`、`save_library`、`use_skill`，配置 `SEARCH_PROVIDER` 时追加 `web_search`；`read/bash/edit/write` 一律不注册。
    - 返回按模型聚合的 `ModelUsage[]`
-3. **工具回调**：唯一的写工具 `update_resume`（`src/tools/resume.ts`）不直接改数据，而是把 `changes[]` / `from_library[]` 归一成 backend 的 `updates` 形状，回调 `/api/ai/service/tool/update-resume`（`PI_FASTAPI_BASE_URL`）。该端点先做信息库导入，再按 id 合并模块，最后跑一次数值守卫（`validate_propose_change`），只回待确认快照不落库。另有只读的 `search_library`（`/info-fragments/search`）、写信息库提案的 `save_library`（`/info-fragments/propose`）、联网检索的 `web_search`（`/search-evidence`），以及本地的 `ask_user` / `use_skill`。
+3. **工具回调**：唯一的写工具 `update_resume`（`src/tools/resume.ts`）不直接改数据，而是把 `changes[]` / `from_library[]` / `reset_pending` 归一成 backend 的 `updates` 形状，回调 `/api/ai/service/tool/update-resume`（`PI_FASTAPI_BASE_URL`）。该端点基于有效暂存（手改时先三方 rebase）或真实简历完成信息库导入与按 id 模块合并（`validate_propose_change`），只回待确认快照不落库。另有只读的 `search_library`（`/info-fragments/search`）、写信息库提案的 `save_library`（`/info-fragments/propose`），以及直接本地执行的 `web_search` / `ask_user` / `use_skill`。
 4. **回合结束计费**：`/v1/chat` 里 `runChat` 返回后，过滤 faux usage，`reportUsage`（`src/billing.ts`）带服务令牌 POST backend `/api/ai/service/usage`（fire-and-forget，不影响用户已收到的回复）。
 
 ### 2.4 异步计费入账（`api/ai/service_callbacks.py`）

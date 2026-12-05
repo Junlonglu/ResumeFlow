@@ -37,31 +37,6 @@ def _attachment_data(attachment: Any) -> dict[str, Any]:
     return {}
 
 
-def _attachment_field(item: Any, key: str) -> Any:
-    if isinstance(item, dict):
-        return item.get(key)
-    return getattr(item, key, None)
-
-
-def _is_image_attachment(item: Any) -> bool:
-    """判断附件是否为有效图片（同时兼容 dict 与 AiChatAttachment 模型对象）。"""
-    if item is None:
-        return False
-    url = _attachment_field(item, "url")
-    object_name = _attachment_field(item, "object_name")
-    has_ref = bool(
-        (isinstance(url, str) and url.strip())
-        or (isinstance(object_name, str) and object_name.strip())
-    )
-    if not has_ref:
-        return False
-    content_type = str(_attachment_field(item, "content_type") or "").strip().lower()
-    kind = str(_attachment_field(item, "kind") or "").strip().lower()
-    if content_type:
-        return content_type == "image" or content_type.startswith("image/")
-    return kind == "image"
-
-
 def _signed_attachments(items: list[Any] | None) -> list[dict[str, Any]]:
     """返回给前端前给私有附件补短签名（落库不带签名，读消息现签）。"""
     signed: list[dict[str, Any]] = []

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import re
+import json
 from copy import deepcopy
 from datetime import datetime
 from typing import Any
@@ -21,7 +21,6 @@ from app.services.ai_chat.common import (
     ACTION_REJECTED,
     ACTION_SUPERSEDED,
     SECTION_LABELS,
-    _is_image_attachment,
     _message_out,
 )
 from app.services.info_fragment_service import apply_proposals
@@ -44,9 +43,6 @@ _RESUME_SECTION_KEYS = {
     "layout",
 }
 _RESUME_WRAPPER_KEYS = ("optimized_resume_data", "resume_data", "data", "result", "resume")
-
-_NUMERIC_CLAIM_RE = re.compile(r"(?<![A-Za-z])\d+(?:\.\d+)?(?:%|\+)?")
-_NUMERIC_SKIP_KEYS = {"id", "row", "order", "icon", "field_config", "layout"}
 
 _LIST_SECTION_KEYS = {"education", "skills", "work", "projects", "awards", "custom_sections"}
 _DICT_SECTION_KEYS = {"basics", "summary", "layout"}
@@ -104,70 +100,9 @@ def _unwrap_resume_data(value: dict[str, Any]) -> dict[str, Any]:
     raise AppException("AI 修改结果缺少可写入的简历模块，请重新生成", 502)
 
 
-def _numeric_claim_variants(token: str) -> set[str]:
-    """Treat common date normalizations as the same fact, e.g. 2025.9 -> 2025-09."""
-    token = token.strip()
-    if not token:
-        return set()
-    variants = {token}
-    bare = token.rstrip("%+")
-    variants.add(bare)
-    if "." in bare:
-        for part in bare.split("."):
-            if not part:
-                continue
-            variants.add(part)
-            if part.isdigit():
-                variants.add(str(int(part)))
-                if len(part) == 1:
-                    variants.add(f"0{part}")
-    elif bare.isdigit():
-        variants.add(str(int(bare)))
-        if len(bare) == 1:
-            variants.add(f"0{bare}")
-    return variants
-
-
-def _numeric_claims(value: Any, key: str | None = None) -> set[str]:
-    """Collect user-visible numeric claims while ignoring structural configuration."""
-    if key in _NUMERIC_SKIP_KEYS:
-        return set()
-    if isinstance(value, dict):
-        claims: set[str] = set()
-        for child_key, child_value in value.items():
-            claims.update(_numeric_claims(child_value, str(child_key)))
-        return claims
-    if isinstance(value, list):
-        claims: set[str] = set()
-        for item in value:
-            claims.update(_numeric_claims(item, key))
-        return claims
-    if isinstance(value, str):
-        claims: set[str] = set()
-        for token in _NUMERIC_CLAIM_RE.findall(value):
-            claims.update(_numeric_claim_variants(token))
-        return claims
-    return set()
-
-
-def _unverified_numeric_claims(payload: dict[str, Any], optimized_data: dict[str, Any]) -> set[str]:
-    if any(_is_image_attachment(item) for item in payload.get("attachments") or []):
-        return set()
-
-    source = {
-        "resume_data": payload.get("resume", {}).get("resume_data") or {},
-        "history": payload.get("history") or [],
-        "user_message": payload.get("user_message") or "",
-        "search_evidence": payload.get("search_evidence") or [],
-        "known_basics": payload.get("known_basics") or {},
-        "library_evidence": payload.get("library_evidence") or [],
-    }
-    return _numeric_claims(optimized_data) - _numeric_claims(source)
-
-
 def tool_issue_category(issue: str) -> str:
     """将工具校验失败原因归类为统一错误信封的 category（business / validation）。"""
-    if "量化结果" in issue or "没有生成实际内容变化" in issue:
+    if "没有生成实际内容变化" in issue or "没有产生实际内容变化" in issue:
         return "business"
     return "validation"
 
@@ -280,14 +215,10 @@ def _section_update_has_content(section: str, proposed: Any, removed_ids: list[s
 def validate_propose_change(
     current_data: dict[str, Any] | None,
     updates: list[dict[str, Any]] | None,
-    history: list[dict[str, Any]] | None = None,
-    user_message: str = "",
-    search_evidence: list[str] | None = None,
-    known_basics: dict[str, Any] | None = None,
-    attachments: list[dict[str, Any]] | None = None,
-    library_evidence: list[dict[str, Any]] | None = None,
+    *,
+    diff_base_data: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str], str]:
-    """校验并合并 update_resume 提交的多模块提案，执行数值防幻觉守卫后返回待确认快照。"""
+    """校验并合并 update_resume 提交的多模块提案，返回待确认快照与变更摘要。"""
     if not isinstance(updates, list) or not updates:
         return None, [], "未提供需要修改的内容"
 
@@ -310,21 +241,265 @@ def validate_propose_change(
     if merged == (current_data or {}):
         return None, [], "模型没有生成实际内容变化，未创建待确认修改。"
 
-    payload: dict[str, Any] = {
-        "resume": {"resume_data": current_data or {}},
-        "history": history or [],
-        "user_message": user_message,
-        "attachments": list(attachments or []),
-        "search_evidence": search_evidence or [],
-        "known_basics": known_basics or {},
-        "library_evidence": library_evidence or [],
-    }
-    unverified = _unverified_numeric_claims(payload, merged)
-    if unverified:
-        sample = "、".join(sorted(unverified)[:5])
-        return None, [], f"检测到方案包含简历和对话中未提供的量化结果（{sample}），已阻止写入。"
-    suggestions = _actual_change_suggestions(current_data, merged)
+    suggestions = _actual_change_suggestions(
+        diff_base_data if diff_base_data is not None else current_data,
+        merged,
+    )
     return merged, suggestions, ""
+
+
+# ---------------------------------------------------------------------------
+# 跨轮暂存叠加与字段/条目级三方 Rebase
+# ---------------------------------------------------------------------------
+
+
+def _rebase_dict(
+    base: dict[str, Any],
+    pending: dict[str, Any],
+    current: dict[str, Any],
+    *,
+    nested_dict_keys: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """对象字段级三方合并：AI 改而用户未改则采纳 AI，冲突时用户手改胜出。"""
+    result = deepcopy(current)
+    keys = set(base) | set(pending) | set(current)
+    for key in keys:
+        in_b, in_p, in_c = key in base, key in pending, key in current
+        b_val, p_val, c_val = base.get(key), pending.get(key), current.get(key)
+        if (
+            key in nested_dict_keys
+            and (b_val is None or isinstance(b_val, dict))
+            and isinstance(p_val, dict)
+            and isinstance(c_val, dict)
+        ):
+            result[key] = _rebase_dict(b_val or {}, p_val, c_val)
+            continue
+        ai_changed = (in_p != in_b) or (p_val != b_val)
+        if not ai_changed:
+            continue
+        user_changed = (in_c != in_b) or (c_val != b_val)
+        if user_changed:
+            continue
+        if in_p:
+            result[key] = deepcopy(p_val)
+        else:
+            result.pop(key, None)
+    return result
+
+
+def _item_id_of(item: Any) -> str | None:
+    if isinstance(item, dict) and item.get("id") is not None and str(item.get("id")).strip():
+        return str(item.get("id"))
+    return None
+
+
+def _rebase_list(
+    section: str,
+    base_list: list[Any],
+    pending_list: list[Any],
+    current_list: list[Any],
+    *,
+    nested_items_key: str | None = None,
+) -> list[Any]:
+    """列表按条目 id 做字段级三方合并；custom_sections 支持内层 items 递归合并。"""
+    base_by_id = {iid: item for item in base_list if (iid := _item_id_of(item)) is not None}
+    pending_by_id = {iid: item for item in pending_list if (iid := _item_id_of(item)) is not None}
+
+    result: list[Any] = []
+    used_ids: set[str] = set()
+
+    for current_item in current_list:
+        iid = _item_id_of(current_item)
+        if iid is None:
+            result.append(deepcopy(current_item))
+            continue
+
+        in_base = iid in base_by_id
+        in_pending = iid in pending_by_id
+
+        # AI 提议删除该条目：仅当用户期间未编辑该条时生效；用户改过则保留手改。
+        if in_base and not in_pending:
+            if current_item == base_by_id[iid]:
+                continue
+            result.append(deepcopy(current_item))
+            used_ids.add(iid)
+            continue
+
+        if in_base and in_pending:
+            b_item = base_by_id[iid]
+            p_item = pending_by_id[iid]
+            merged_item = _rebase_dict(b_item, p_item, current_item)
+            if nested_items_key and (
+                isinstance(b_item.get(nested_items_key), list)
+                or isinstance(p_item.get(nested_items_key), list)
+                or isinstance(current_item.get(nested_items_key), list)
+            ):
+                merged_item[nested_items_key] = _rebase_list(
+                    "custom_item",
+                    b_item.get(nested_items_key) if isinstance(b_item.get(nested_items_key), list) else [],
+                    p_item.get(nested_items_key) if isinstance(p_item.get(nested_items_key), list) else [],
+                    current_item.get(nested_items_key) if isinstance(current_item.get(nested_items_key), list) else [],
+                )
+            merged_item["id"] = current_item["id"]
+            result.append(merged_item)
+            used_ids.add(iid)
+            continue
+
+        # 用户期间新增的条目原样保留。
+        result.append(deepcopy(current_item))
+        used_ids.add(iid)
+
+    # 追加 AI 新增的条目（id 不在 base 中，或未赋 id 的新子项）；若撞 id 则自动分配新 id 避免覆盖。
+    next_n = 1
+    for pending_item in pending_list:
+        iid = _item_id_of(pending_item)
+        if iid is not None and iid in base_by_id:
+            continue
+        if iid is None and pending_item in base_list:
+            continue
+        added = deepcopy(pending_item)
+        if isinstance(added, dict) and (iid is None or iid in used_ids):
+            while _section_item_id(section, next_n) in used_ids:
+                next_n += 1
+            added["id"] = _section_item_id(section, next_n)
+            iid = added["id"]
+        result.append(added)
+        if iid is not None:
+            used_ids.add(iid)
+
+    return result
+
+
+def rebase_pending_snapshot(
+    base_data: dict[str, Any] | None,
+    pending_data: dict[str, Any] | None,
+    current_data: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """把基于 base_data 产出的 pending_data 变基到最新的 current_data 上（用户手改优先）。"""
+    base = base_data or {}
+    pending = pending_data or {}
+    current = deepcopy(current_data or {})
+
+    for section in _DICT_SECTION_KEYS:
+        b_sec = base.get(section) if isinstance(base.get(section), dict) else {}
+        p_sec = pending.get(section) if isinstance(pending.get(section), dict) else {}
+        c_sec = current.get(section) if isinstance(current.get(section), dict) else {}
+        if section not in pending and section not in current:
+            continue
+        nested = frozenset({"section_titles", "field_labels"}) if section == "layout" else frozenset()
+        current[section] = _rebase_dict(b_sec, p_sec, c_sec, nested_dict_keys=nested)
+
+    for section in _LIST_SECTION_KEYS:
+        if section not in pending and section not in current:
+            continue
+        b_list = base.get(section) if isinstance(base.get(section), list) else []
+        p_list = pending.get(section) if isinstance(pending.get(section), list) else []
+        c_list = current.get(section) if isinstance(current.get(section), list) else []
+        nested_key = "items" if section == "custom_sections" else None
+        current[section] = _rebase_list(section, b_list, p_list, c_list, nested_items_key=nested_key)
+
+    return current
+
+
+def effective_pending_snapshot(
+    pending_message: Any,
+    resume: Any,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """计算一条 pending 消息相对当前简历的有效暂存快照与摘要；全撞车归零时返回 (None, [])。"""
+    if pending_message is None:
+        return None, []
+    pending_data = getattr(pending_message, "optimized_resume_data", None)
+    if not isinstance(pending_data, dict) or not pending_data:
+        return None, []
+
+    current = getattr(resume, "resume_data", None) or {}
+    base_rev = getattr(pending_message, "base_revision", None)
+    cur_rev = getattr(resume, "revision", None)
+    base_data = getattr(pending_message, "base_resume_data", None)
+
+    if base_rev is not None and cur_rev is not None and int(base_rev) == int(cur_rev):
+        effective = deepcopy(pending_data)
+    elif isinstance(base_data, dict):
+        effective = rebase_pending_snapshot(base_data, pending_data, current)
+    elif base_rev is None:
+        # 兼容未写 base_revision 的轻量单测桩。
+        effective = deepcopy(pending_data)
+    else:
+        return None, []
+
+    if effective == current:
+        return None, []
+    suggestions = _actual_change_suggestions(current, effective)
+    return effective, suggestions
+
+
+def extract_pending_draft_diff(
+    current_data: dict[str, Any] | None,
+    pending_data: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """抽取 pending 相对 current 实际变化的局部字段与条目，供下一轮提示词展示暂存态。"""
+    if not isinstance(pending_data, dict) or not pending_data:
+        return {}
+    current = current_data or {}
+    diff: dict[str, Any] = {}
+
+    for section in ("basics", "summary", "layout"):
+        c_sec = current.get(section) if isinstance(current.get(section), dict) else {}
+        p_sec = pending_data.get(section) if isinstance(pending_data.get(section), dict) else {}
+        changed_fields = {key: value for key, value in p_sec.items() if c_sec.get(key) != value}
+        if changed_fields:
+            diff[section] = changed_fields
+
+    for section in ("education", "skills", "work", "projects", "awards", "custom_sections"):
+        c_list = current.get(section) if isinstance(current.get(section), list) else []
+        p_list = pending_data.get(section) if isinstance(pending_data.get(section), list) else []
+        if c_list == p_list:
+            continue
+        c_by_id = {iid: item for item in c_list if (iid := _item_id_of(item)) is not None}
+        p_by_id = {iid: item for item in p_list if (iid := _item_id_of(item)) is not None}
+        changed_items = [
+            item
+            for item in p_list
+            if (iid := _item_id_of(item)) is None or c_by_id.get(iid) != item
+        ]
+        removed_ids = [iid for iid in c_by_id if iid not in p_by_id]
+        entry: dict[str, Any] = {}
+        if changed_items:
+            entry["items"] = changed_items
+        if removed_ids:
+            entry["removed_ids"] = removed_ids
+        if entry:
+            diff[section] = entry
+
+    return diff
+
+
+def merge_pending_info_fragments(
+    existing: list[dict[str, Any]] | None,
+    incoming: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """合并两轮未保存的信息库提案并按内容去重，避免新回合覆盖旧提案。"""
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in [*(existing or []), *(incoming or [])]:
+        if not isinstance(item, dict):
+            continue
+        key = json.dumps(
+            {
+                "kind": item.get("kind"),
+                "title": item.get("title"),
+                "payload": item.get("payload"),
+                "fragment_id": item.get("fragment_id"),
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            default=str,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(deepcopy(item))
+    return merged
 
 
 def _actual_change_suggestions(
@@ -361,10 +536,16 @@ def _actual_change_suggestions(
             suggestions.append(f"已修改：{label}（{detail}）")
         else:
             suggestions.append(f"已修改：{label}内容")
-    before_order = (current.get("layout") or {}).get("section_order", [])
-    after_order = (optimized_data.get("layout") or {}).get("section_order", [])
-    if before_order != after_order:
+    before_layout = current.get("layout") if isinstance(current.get("layout"), dict) else {}
+    after_layout = optimized_data.get("layout") if isinstance(optimized_data.get("layout"), dict) else {}
+    if before_layout.get("section_order", []) != after_layout.get("section_order", []):
         suggestions.append("已修改：模块展示顺序")
+    if before_layout.get("section_titles", {}) != after_layout.get("section_titles", {}):
+        suggestions.append("已修改：模块标题")
+    if before_layout.get("hidden_sections", []) != after_layout.get("hidden_sections", []):
+        suggestions.append("已修改：模块显示状态")
+    if before_layout.get("field_labels", {}) != after_layout.get("field_labels", {}):
+        suggestions.append("已修改：字段显示名称")
     return suggestions
 
 
@@ -411,6 +592,8 @@ def _release_claim(db: Session, message_id: int, status: str, *, commit: bool = 
     values: dict[str, Any] = {"action_status": status, "update_time": datetime.now()}
     if status in (ACTION_APPLIED, ACTION_REJECTED):
         values["pending_info_fragments"] = None
+        # 终态不再需要三方 rebase 基线，顺手清空释放 JSON 存储空间。
+        values["base_resume_data"] = None
     db.execute(
         update(AiChatMessage)
         .where(AiChatMessage.id == message_id, AiChatMessage.action_status == ACTION_APPLYING)
@@ -464,34 +647,53 @@ def resolve_chat_change(
                 if merged_resume_data is not None:
                     if not isinstance(merged_resume_data, dict) or not merged_resume_data:
                         raise AppException("提交的修改数据无效", 400)
-                    pending_data = _normalize_keeping_section_titles(
+                    pending_data: dict[str, Any] | None = _normalize_keeping_section_titles(
                         deepcopy(merged_resume_data), {"language": resume.language}
                     )
                 else:
-                    pending_data = message.optimized_resume_data
-                resume_data = _persist_resume_change(
-                    db,
-                    user,
-                    resume,
-                    pending_data,
-                    VERSION_REASON_AI,
-                    expect_revision=expect_revision,
-                )
-                db.execute(
-                    update(AiChatMessage)
-                    .where(
-                        AiChatMessage.resume_id == resume.id,
-                        AiChatMessage.user_id == user.id,
-                        AiChatMessage.id != message.id,
-                        AiChatMessage.action_status == ACTION_PENDING,
-                        AiChatMessage.optimized_resume_data.is_not(None),
+                    # 整包应用时自动按 base_revision / base_resume_data 三方 rebase，
+                    # 防止期间用户手改的字段被旧快照覆盖，并统一走 schema 规范化。
+                    pending_data, _ = effective_pending_snapshot(message, resume)
+                    if pending_data is not None:
+                        pending_data = _normalize_keeping_section_titles(
+                            deepcopy(pending_data), {"language": resume.language}
+                        )
+                        if pending_data == (resume.resume_data or {}):
+                            pending_data = None
+
+                if pending_data is None:
+                    # 所有 AI 改动均已被用户手改覆盖，不覆写简历：若有信息库条目则正常提交入库，否则标 rejected 结束卡片。
+                    _release_claim(
+                        db,
+                        message.id,
+                        ACTION_APPLIED if had_fragments else ACTION_REJECTED,
+                        commit=False,
                     )
-                    .values(action_status=ACTION_SUPERSEDED, update_time=datetime.now())
-                    .execution_options(synchronize_session=False)
-                )
-                # 将 applying -> applied 与简历/片段写回合并在同一事务提交，消除半成功窗口。
-                _release_claim(db, message.id, ACTION_APPLIED, commit=False)
-                db.commit()
+                    db.commit()
+                else:
+                    resume_data = _persist_resume_change(
+                        db,
+                        user,
+                        resume,
+                        pending_data,
+                        VERSION_REASON_AI,
+                        expect_revision=expect_revision,
+                    )
+                    db.execute(
+                        update(AiChatMessage)
+                        .where(
+                            AiChatMessage.resume_id == resume.id,
+                            AiChatMessage.user_id == user.id,
+                            AiChatMessage.id != message.id,
+                            AiChatMessage.action_status == ACTION_PENDING,
+                            AiChatMessage.optimized_resume_data.is_not(None),
+                        )
+                        .values(action_status=ACTION_SUPERSEDED, update_time=datetime.now())
+                        .execution_options(synchronize_session=False)
+                    )
+                    # 将 applying -> applied 与简历/片段写回合并在同一事务提交，消除半成功窗口。
+                    _release_claim(db, message.id, ACTION_APPLIED, commit=False)
+                    db.commit()
             elif had_fragments:
                 _release_claim(db, message.id, ACTION_APPLIED, commit=False)
                 db.commit()

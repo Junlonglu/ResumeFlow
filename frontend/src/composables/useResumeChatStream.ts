@@ -34,14 +34,6 @@ export interface ResumeChatStreamOptions {
   /** 用后端返回的最新简历刷新编辑器与撤销栈。 */
   applyResumeSnapshot: () => Promise<void>
   /**
-   * 「应用」时把待确认提案合并进当前简历。
-   *
-   * 不注入的话，应用会把提案那一刻的整包快照写回去——提案之后用户手动补的
-   * 内容会被一并回滚，而界面上看不出异常。页面注入后默认走「当前数据 + 全选
-   * 变更」；返回 undefined 时退回整包（降级路径，不要静默吞掉）。
-   */
-  buildMergedResumeData?: (optimizedResumeData: any) => unknown
-  /**
    * 「应用」时带上当前简历的版本号。
    *
    * 与编辑器保存共用同一把乐观锁：拿不到（详情还没加载完）就不带，服务端
@@ -435,22 +427,21 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     if (!message?.id || decisionLoadingId.value !== null) return
     const targetResumeId = options.resumeId.value
     if (action === "apply") options.flushHistory()
-    // 主按钮的语义是「全部采纳」，但基准必须是**当前**简历而不是提案时的快照：
-    // 显式传入（审阅台逐条勾选）优先，否则现场算合并结果。
-    const merged =
-      action === "apply" && mergedResumeData === undefined && message.optimized_resume_data
-        ? options.buildMergedResumeData?.(message.optimized_resume_data)
-        : mergedResumeData
     // 不提前把 action_status 改成 "applying"：否则 latestPendingId 与审阅态会立即失效、
     // 卡片闪出「已有更新版本」，且失败回滚时会清掉审阅台的勾选与微调。提交态完全由 decisionLoadingId 承载。
     decisionLoadingId.value = message.id
     error.value = ""
     try {
+      // 主按钮走后端三方 rebase：先刷盘未保存的本地编辑并拿到最新 revision，防止防抖中的手改被覆盖。
+      if (action === "apply") {
+        await options.beforeRequest()
+        if (options.resumeId.value !== targetResumeId) return
+      }
       const response: any = await decideResumeChatChangeApi(
         targetResumeId,
         Number(message.id),
         action,
-        merged,
+        mergedResumeData,
         action === "apply" ? options.currentRevision?.() : undefined,
       )
       if (options.resumeId.value !== targetResumeId) return

@@ -158,7 +158,7 @@ describe("isAbortError wiring", () => {
   })
 })
 
-describe("decide · 应用提案的合并基准", () => {
+describe("decide · 应用提案前刷盘与参数透传", () => {
   const pendingMessage = (optimized: unknown) => ({
     id: 5,
     role: "assistant" as const,
@@ -176,44 +176,61 @@ describe("decide · 应用提案的合并基准", () => {
     }) as any)
   })
 
-  it("主按钮没带数据时，现场把提案合并进当前简历再提交并回写快照", async () => {
-    const optimized = { basics: { name: "AI 版" } }
-    const merged = { basics: { name: "合并版" } }
-    const buildMergedResumeData = vi.fn(() => merged)
+  it("主按钮应用先调用 beforeRequest 刷盘未保存编辑，再带最新 revision 提交给后端 rebase", async () => {
+    let revision = 5
+    const beforeRequest = vi.fn(async () => {
+      revision = 6
+    })
     const applyResumeSnapshot = vi.fn(async () => undefined)
-    const { stream } = mountStream({ ...createOptions(), buildMergedResumeData, applyResumeSnapshot })
-    stream.messages.value = [pendingMessage(optimized)]
+    const { stream } = mountStream({
+      ...createOptions(),
+      beforeRequest,
+      currentRevision: () => revision,
+      applyResumeSnapshot,
+    })
+    stream.messages.value = [pendingMessage({ basics: { name: "AI 版" } })]
 
     await stream.decide(stream.messages.value[0], "apply")
 
-    expect(buildMergedResumeData).toHaveBeenCalledWith(optimized)
-    // 第 4 个参数就是 merged_resume_data：传了它，后端才不走整包快照
-    expect(vi.mocked(decideResumeChatChangeApi).mock.calls[0][3]).toEqual(merged)
+    expect(beforeRequest).toHaveBeenCalledTimes(1)
+    // 主按钮不传 merged_resume_data（第 4 参为 undefined），且第 5 参拿到的是刷盘后的最新版本号 6
+    expect(vi.mocked(decideResumeChatChangeApi).mock.calls[0][3]).toBeUndefined()
+    expect(vi.mocked(decideResumeChatChangeApi).mock.calls[0][4]).toBe(6)
     expect(applyResumeSnapshot).toHaveBeenCalledTimes(1)
   })
 
-  it("审阅台显式传入的逐条勾选结果优先，不再二次合并", async () => {
+  it("审阅台显式传入的逐条勾选结果原样透传", async () => {
     const explicit = { basics: { name: "只勾了一条" } }
-    const buildMergedResumeData = vi.fn(() => ({ basics: { name: "不该用到" } }))
-    const { stream } = mountStream({ ...createOptions(), buildMergedResumeData })
+    const { stream } = mountStream(createOptions())
     stream.messages.value = [pendingMessage({ basics: { name: "AI 版" } })]
 
     await stream.decide(stream.messages.value[0], "apply", explicit)
 
-    expect(buildMergedResumeData).not.toHaveBeenCalled()
     expect(vi.mocked(decideResumeChatChangeApi).mock.calls[0][3]).toEqual(explicit)
   })
 
-  it("驳回与「只有信息库提案」都不触发合并", async () => {
-    const buildMergedResumeData = vi.fn(() => ({ basics: {} }))
-    const { stream } = mountStream({ ...createOptions(), buildMergedResumeData })
+  it("beforeRequest 失败（如保存冲突）时不调用应用接口，避免覆盖未保存编辑", async () => {
+    const beforeRequest = vi.fn(async () => {
+      throw new Error("请先处理顶部的保存冲突后再操作")
+    })
+    const { stream } = mountStream({ ...createOptions(), beforeRequest })
+    stream.messages.value = [pendingMessage({ basics: { name: "AI 版" } })]
+
+    await stream.decide(stream.messages.value[0], "apply")
+
+    expect(decideResumeChatChangeApi).not.toHaveBeenCalled()
+    expect(stream.error.value).toContain("保存冲突")
+  })
+
+  it("驳回不触发 beforeRequest 刷盘", async () => {
+    const beforeRequest = vi.fn(async () => undefined)
+    const { stream } = mountStream({ ...createOptions(), beforeRequest })
     stream.messages.value = [pendingMessage({ basics: { name: "AI 版" } })]
 
     await stream.decide(stream.messages.value[0], "reject")
-    stream.messages.value = [{ ...pendingMessage(undefined), id: 6 }]
-    await stream.decide(stream.messages.value[0], "apply")
 
-    expect(buildMergedResumeData).not.toHaveBeenCalled()
-    expect(vi.mocked(decideResumeChatChangeApi).mock.calls[1][3]).toBeUndefined()
+    expect(beforeRequest).not.toHaveBeenCalled()
+    expect(vi.mocked(decideResumeChatChangeApi).mock.calls[0][2]).toBe("reject")
+    expect(vi.mocked(decideResumeChatChangeApi).mock.calls[0][3]).toBeUndefined()
   })
 })

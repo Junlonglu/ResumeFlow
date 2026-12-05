@@ -366,20 +366,8 @@ const {
     editor.setSaved(true)
     showApplySuccess()
   },
-  /**
-   * 主按钮「应用」的合并基准 = 当前简历。
-   *
-   * 全选后结果与「提案的整包快照」在没人动过的字段上完全等价（`aiDiff.spec`
-   * 里有这条断言），差别只在于提案之后用户手动改过的内容会保留下来。
-   * 想逐条取舍走审阅台，那边会显式传 merged，不走这里。
-   */
-  buildMergedResumeData: (optimized) => {
-    const current = resumeStore.resumeData
-    if (!current || !optimized) return undefined
-    const sections = diffResume(current, optimized)
-    const allIds = sections.flatMap((section) => section.changes.map((change) => change.id))
-    return buildSelectedResumeData(current, optimized, allIds, sections)
-  },
+  // 主按钮「应用」不传 mergedResumeData，交由后端按 base_revision + base_resume_data
+  // 执行三方 rebase 后写入（保住用户期间手改的字段）；审阅台逐条勾选仍显式传 merged。
   currentRevision: () => resumeStore.currentResume?.revision,
   onRevisionConflict: async () => {
     if (!resumeStore.currentResume) return
@@ -406,6 +394,11 @@ const {
   },
   onDecisionApplied: (message, action, response) => {
     if (action !== "apply") return
+    if (message.action_status === "rejected") {
+      // AI 修改已与用户期间手改完全重叠：后端保留手改并结束卡片，不误报「已保存到信息库」。
+      showGlobalToast("AI 修改与你刚手改的内容重叠，已保留你的修改")
+      return
+    }
     if (!response?.resume_data) {
       // 只入库、不改简历：简历无需刷新，提示用户去信息库查看即可
       showGlobalToast("已保存到信息库")

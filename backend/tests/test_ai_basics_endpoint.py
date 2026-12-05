@@ -55,10 +55,6 @@ class UpdateBasicsFieldEndpointTest(unittest.TestCase):
     def setUp(self):
         self._original_token = settings.ai_service_token
         settings.ai_service_token = "test-token"
-        # 这些用例的 db 是 SimpleNamespace（没有 scalar），默认个人信息按「没有」处理。
-        patcher = patch("app.services.ai_chat_service.resolve_default_basic", return_value=None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         settings.ai_service_token = self._original_token
@@ -109,28 +105,6 @@ class UpdateBasicsFieldEndpointTest(unittest.TestCase):
         self.assertEqual(body["data"]["optimized_resume_data"]["basics"]["location"], "深圳")
         self.assertEqual(body["data"]["optimized_resume_data"]["basics"]["name"], "张三")
         self.assertTrue(any("所在城市" in item for item in body["data"]["suggestions"]))
-
-    def test_hallucinated_number_is_blocked(self):
-        # A phone number never present in the resume/conversation is blocked.
-        with self._patch_data()[0], self._patch_data()[1]:
-            client = _make_client()
-            resp = client.post(
-                "/api/ai/service/tool/update-resume",
-                json={
-                    "user_id": 1,
-                    "resume_id": 2,
-                    "session_id": 1,
-                    "updates": [{"section": "basics", "proposed": {"phone": "13999999999"}}],
-                },
-                headers=service_headers(1, 2),
-            )
-        self.assertEqual(resp.status_code, 200)
-        body = resp.json()
-        self.assertFalse(body["data"]["ok"])
-        self.assertIn("量化", body["data"]["reason"])
-        # 统一错误信封：反幻觉拦截属于 business——模型原样重试没有意义。
-        self.assertEqual(body["data"]["category"], "business")
-        self.assertFalse(body["data"]["retryable"])
 
 
 if __name__ == "__main__":

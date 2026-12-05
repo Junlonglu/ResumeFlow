@@ -5,11 +5,6 @@ import { bochaSearch, tavilySearch, type SearchHit, type SearchProviderName } fr
 
 export interface SearchToolDeps {
   fetch: typeof globalThis.fetch;
-  fastapiBaseUrl: string;
-  serviceToken: string;
-  turnTicket: string;
-  userId: number;
-  resumeId: number;
   provider: SearchProviderName;
   apiKey: string;
   baseUrl?: string;
@@ -59,17 +54,6 @@ export function createWebSearchTool(deps: SearchToolDeps) {
       }
       if (!hits.length) {
         return { content: [{ type: "text", text: `未检索到「${query}」的相关结果。` }], details: { ok: true, count: 0 } };
-      }
-      // 证据上报：失败只降级为「该轮搜索结果不作为守卫证据」，搜索本身照常可用。
-      try {
-        await deps.fetch(`${deps.fastapiBaseUrl.replace(/\/+$/, "")}/api/ai/service/tool/search-evidence`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-AI-Service-Token": deps.serviceToken, "X-Turn-Ticket": deps.turnTicket },
-          body: JSON.stringify({ user_id: deps.userId, resume_id: deps.resumeId, query, results: hits }),
-          signal: toolHttpSignal(signal),
-        });
-      } catch (err) {
-        console.warn("[web_search] evidence POST failed:", err instanceof Error ? err.message : err);
       }
       const text = hits.map((hit, index) => `${index + 1}. ${hit.title}\n${hit.url}\n${hit.snippet}`).join("\n\n");
       return {

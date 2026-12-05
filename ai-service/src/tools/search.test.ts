@@ -1,7 +1,6 @@
 /**
  * Unit tests for the web_search tool + its provider adapters: response
- * normalization for Bocha/Tavily, the best-effort evidence POST to FastAPI
- * (failure must never fail the search), input clamping and config gating.
+ * normalization for Bocha/Tavily, input clamping and config gating.
  * All fetches are injected fakes — no network.
  */
 import { describe, it } from "node:test";
@@ -26,11 +25,6 @@ function jsonResponse(body: unknown, ok = true, status = 200): Response {
 function deps(overrides: Partial<SearchToolDeps>, fetch: typeof globalThis.fetch): SearchToolDeps {
   return {
     fetch,
-    fastapiBaseUrl: "http://backend.test:8000",
-    serviceToken: "svc-token",
-    turnTicket: "test-ticket",
-    userId: 7,
-    resumeId: 3,
     provider: "bocha",
     apiKey: "key-123",
     maxResults: 5,
@@ -69,41 +63,19 @@ describe("search adapters", () => {
 });
 
 describe("web_search tool", () => {
-  it("returns formatted hits and reports evidence to the backend", async () => {
-    const { fetch, calls } = fakeFetch((url) => {
-      if (url.includes("/v1/web-search")) {
-        return jsonResponse({ data: { webPages: { value: [{ name: "行业报告", url: "https://a.example/1", summary: "用户量 300 万" }] } } });
-      }
-      return jsonResponse({ ok: true });
-    });
+  it("returns formatted hits directly without extra backend evidence callback", async () => {
+    const { fetch, calls } = fakeFetch(() =>
+      jsonResponse({ data: { webPages: { value: [{ name: "行业报告", url: "https://a.example/1", summary: "用户量 300 万" }] } } }),
+    );
     const tool = createWebSearchTool(deps({}, fetch));
     const result = await tool.execute("c1", { query: "前端 薪资", count: 3 } as never, undefined as never, undefined as never, undefined as never);
     assert.equal(result.details.ok, true);
     assert.equal(result.details.count, 1);
     assert.match((result.content[0] as { text: string }).text, /行业报告/);
-    const evidence = calls[1];
-    assert.match(evidence.url, /\/api\/ai\/service\/tool\/search-evidence$/);
-    const headers = new Headers(((evidence.init as RequestInit).headers ?? {}) as HeadersInit);
-    assert.equal(headers.get("X-AI-Service-Token"), "svc-token");
-    const body = JSON.parse(String((evidence.init as RequestInit).body));
-    assert.deepEqual({ user_id: body.user_id, resume_id: body.resume_id, query: body.query }, { user_id: 7, resume_id: 3, query: "前端 薪资" });
-    assert.equal(body.results[0].title, "行业报告");
+    assert.equal(calls.length, 1);
   });
 
-  it("evidence POST failure does not fail the search", async () => {
-    const { fetch, calls } = fakeFetch((url) => {
-      if (url.includes("/v1/web-search")) {
-        return jsonResponse({ data: { webPages: { value: [{ name: "T", url: "https://a", summary: "S" }] } } });
-      }
-      throw new Error("backend down");
-    });
-    const tool = createWebSearchTool(deps({}, fetch));
-    const result = await tool.execute("c2", { query: "q" } as never, undefined as never, undefined as never, undefined as never);
-    assert.equal(result.details.ok, true);
-    assert.equal(calls.length, 2);
-  });
-
-  it("provider failure returns ok:false guidance and skips the evidence POST", async () => {
+  it("provider failure returns ok:false guidance", async () => {
     const { fetch, calls } = fakeFetch(() => {
       throw new Error("boom");
     });

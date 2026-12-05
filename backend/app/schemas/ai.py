@@ -26,32 +26,23 @@ class FlowPointRedeemRequest(BaseModel):
 class UpdateResumeRequest(BaseModel):
     """统一写入请求：Agent 的 update_resume 工具只发这一种形状。
 
-    ``updates`` 与旧 propose_change 的 ``updates`` 同构（section / proposed / removed_ids），
-    ``from_library`` 是信息库条目 id。两者可以同时出现：先并入信息库内容，再按模块合并
-    改动，最后统一做一次数值守卫与变更摘要。
+    ``updates`` 为模块改动（section / proposed / removed_ids），``from_library`` 为信息库条目 id。
+    两者可同时出现：先并入信息库内容，再按模块 id 合并改动，最后产出待确认快照与变更摘要。
     """
 
     user_id: StrictInt
     resume_id: StrictInt
-    # 本轮对话所属会话：缺省时路由里显式报错（避免英文 422 且防止跨会话读脏上下文）。
+    # 本轮对话所属会话：缺省时路由里显式报错（避免英文 422 且防止跨会话读脏暂存）。
     session_id: Optional[StrictInt] = None
     updates: list[dict[str, Any]] = Field(default_factory=list)
     from_library: list[int] = Field(default_factory=list)
     # 本轮已生成的待确认快照（Node 侧 state.pendingChange 原样回传），用于同轮多次叠加。
     base_resume_data: Optional[dict[str, Any]] = None
-
-
-class SearchEvidenceItem(BaseModel):
-    title: str = ""
-    url: str = ""
-    snippet: str = ""
-
-
-class SearchEvidenceRequest(BaseModel):
-    user_id: StrictInt
-    resume_id: StrictInt
-    query: str
-    results: list[SearchEvidenceItem] = Field(default_factory=list)
+    # 同轮起算时对应的真实简历版本号与底稿（与 base_resume_data 配套，防止同轮多次调用间手改丢失）。
+    origin_revision: Optional[StrictInt] = None
+    origin_resume_data: Optional[dict[str, Any]] = None
+    # 用户明确要求放弃上一轮未确认改动时传 true，后端直接从当前真实简历起算。
+    reset_pending: bool = False
 
 
 class AiServiceUsageEntry(BaseModel):

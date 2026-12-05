@@ -66,13 +66,13 @@ vitaflow/
 ├── backend/               # FastAPI（app/ 为业务代码，tests/ 与 alembic/ 各自独立）
 │   ├── app/
 │   │   ├── api/           # 12 个路由模块（另含 admin/、ai/ 两个聚合子包），只做参数解析与编排
-│   │   ├── services/      # 33 个业务服务（含 storage/、ai_chat/ 子包）
+│   │   ├── services/      # 32 个业务服务（含 storage/、ai_chat/ 子包）
 │   │   ├── models/        # 12 个 SQLAlchemy 模块
 │   │   ├── schemas/       # 8 个 Pydantic 模块
 │   │   ├── core/          # config / security / response / exceptions / database / contracts（跨层上限）/ startup_checks（启动自检）/ resume_schema（简历 JSON 契约）
 │   │   ├── templates/resume/  # 12 套 Jinja2 简历模板
 │   │   └── main.py
-│   ├── alembic/versions/  # 2 个迁移（head 0053_reconcile_baseline_drift）
+│   ├── alembic/versions/  # 3 个迁移（head 0054_ai_chat_pending_rebase）
 │   └── tests/             # 按域分文件，`pytest -q` 跑全量（覆盖也含文档一致性，见 test_doc_consistency.py）
 ├── frontend/              # Vue 3（src/ 为源码，dist/ 为构建产物）
 │   └── src/{views,components,stores,api,router,types,utils}/
@@ -128,7 +128,7 @@ vitaflow/
 - 会话搜索（跨简历，命中标题或任意消息内容）：`GET /ai/resume-chat/sessions/search?q=&limit=`，结果带 `resume_title`
 - 变更决策：`POST /ai/resume-chat/{resume_id}/messages/{message_id}/decision`（apply / reject）、`DELETE /ai/resume-chat/{resume_id}/messages?session_id=`
 - 历史：`GET /ai/resume-chat/{resume_id}/messages?session_id=`（省略 session_id 时落在该简历最近一次会话，兼容旧前端）
-- **服务间回调**：ai-service 回调端点共 6 个——`POST /ai/service/tool/update-resume`（唯一的简历写入工具）、`POST /ai/service/tool/search-evidence`、`GET /ai/service/tool/info-fragments/search`、`POST /ai/service/tool/info-fragments/propose`、`POST /ai/service/usage`（结算）、`POST /ai/service/trace`（轨迹）。工具白名单见 `docs/ai/resume-agent.md`。
+- **服务间回调**：ai-service 回调端点共 5 个——`POST /ai/service/tool/update-resume`（唯一的简历写入工具）、`GET /ai/service/tool/info-fragments/search`、`POST /ai/service/tool/info-fragments/propose`、`POST /ai/service/usage`（结算）、`POST /ai/service/trace`（轨迹）。工具白名单见 `docs/ai/resume-agent.md`。
 
 **信息库（原子信息）`info_fragments.py`**
 - 列表：`GET /info-fragments`（`kind` / `q` 关键词 / `tag` / `page` / `page_size`，返回 `items` + `total` + 各分类 `counts`）、`GET /info-fragments/meta`（分类定义、字段表、上限）
@@ -174,7 +174,6 @@ vitaflow/
 | `core/resume_schema.py` | 简历 JSON 的声明式契约：字段表、schema 版本、`normalize_resume_document`、Agent 写入契约、原子信息分类 |
 | `rich_text_service.py` | 富文本清理，AI 输出进入 HTML 前必经 |
 | `storage/` | 统一存储抽象：MinIO / 阿里云 OSS / 本地，三种实现 |
-| `search_evidence_service.py` | 支撑 `web_search` 工具的证据落库与引用 |
 | `announcement_cache_service.py` | 公告 Redis 缓存，带前缀与 TTL |
 | `admin_audit_service.py` | 后台管理员写操作审计落库（保存点隔离）与分页筛选查询 |
 
@@ -337,7 +336,7 @@ createAgentSession({ cwd, sessionManager: SessionManager.inMemory(cwd), resource
 | `search_library` | 检索用户信息库（关键词 + 分类，最多 20 条） | 是 → `/service/tool/info-fragments/search`（GET），只读 |
 | `save_library` | 把对话里整理出的新事实存进信息库 | 是 → `/service/tool/info-fragments/propose`；结果进 `pending_fragments`，用户确认后才入库 |
 | `use_skill` | 按名称取用内置技能正文 | 否，读 `src/skills.ts` |
-| `web_search` | 联网搜索（公司/岗位/技术事实核查） | 是 → `/service/tool/search-evidence`；仅当配置 `SEARCH_PROVIDER` 时注册（可选第 6 个） |
+| `web_search` | 联网搜索（公司/岗位/技术事实核查） | 否；仅当配置 `SEARCH_PROVIDER` 时注册（可选第 6 个） |
 
 **`read` / `bash` / `edit` / `write` 全部禁用**。多用户 Web 场景下 `bash` 是明确的安全风险，这一条不可回退。
 
@@ -348,10 +347,9 @@ createAgentSession({ cwd, sessionManager: SessionManager.inMemory(cwd), resource
 ### 7.7 四层防御：AI 为什么不直接改库
 
 1. **工具不持数据库句柄**：Node 侧只做参数整理，增量 POST 给 Python。
-2. **Python 侧加载真实简历**：不信任 Node 传来的现状，避免「模型基于过期快照改」。
-3. **限定合并**：按 item id 合并，不允许新增未提供的条目 id，不允许越界改 section。
-4. **数值防幻觉校验**：`_unverified_numeric_claims()` 比对原文，模型新增的百分比/数量/QPS 等量化结果会被标记或剔除。证据源除了简历、本会话历史、用户这句话、联网检索，还包括信息库——默认个人信息（`known_basics`）与其余已启用条目（`library_evidence`，模型 `search_library` 检索后引用的事实）——手机号/邮箱里的数字是既有事实，漏掉它会把整份 basics 更新当成编造拦下（真实故障：补手机号连拦 8 次）；不在任何证据里的号码仍然会被拦。
-5. **落成 pending**：结果写入 `ai_chat_messages.optimized_resume_data` + `action_status=pending`，用户点「应用」才执行合并写库；信息库条目的提案另存 `pending_info_fragments`，确认时先入库再写简历。
+2. **Python 侧加载真实简历与暂存基线**：不信任 Node 传来的现状；跨轮存在未应用 `pending` 且未要求 `reset_pending` 时自动叠加，期间用户手改过简历（`base_revision != resume.revision`）时执行字段/条目级三方 `rebase_pending_snapshot()`，保证用户手改优先、未冲突改动保留。
+3. **限定合并与字段白名单**：按 item id 合并，不允许新增未提供的条目 id，不允许越界改 section 或写入白名单外字段。
+4. **落成 pending + 人工审阅闸门**：结果写入 `ai_chat_messages.optimized_resume_data`（附 `base_revision` / `base_resume_data`）+ `action_status=pending`，用户点「应用」或逐条审阅才执行合并写库，并自动备份版本快照；信息库条目的提案另存 `pending_info_fragments`，确认时先入库再写简历。
 
 ### 7.8 模型配置三分
 
@@ -426,7 +424,7 @@ Key 通过环境变量注入（如 `DEEPSEEK_API_KEY`），`models.json` 里只�
 - **工具不直接写库**：`update-resume`（含 `from_library`）与 `info-fragments/propose` 在 Python 侧只做校验与组装，返回 `optimized_resume_data` / `pending_info_fragments`，落库发生在用户确认之后。
 - **幂等**：`fingerprint = sha1(kind + payload)`；`basic` 例外，按身份（姓名 + 邮箱/手机）判重，否则换个求职方向就会多一条个人信息。重复保存合并标题与标签、只补空字段，不覆盖用户编辑；导入简历按条目内容判重，全部已存在时返回 400 而不是静默造重复条目。
 - **默认个人信息**：`info_fragments.is_default`（迁移 `0049_basic_default`），每个用户一条，`POST /info-fragments/{id}/default` 切换；没设置时回退「用得最多 → 最近更新」。删除默认条目会自动接替。
-- **默认个人信息预填与守卫**：新建空白或模板简历时，后端 `_prefill_template_basics()` 直接用默认条目预填 `basics` 并清理模板占位值，不再每轮注入大模型提示词；数值防幻觉守卫仍通过 `known_basics_for_user()` 查库作合法证据源，检索接口的卡片也带 `is_default`。
+- **默认个人信息预填**：新建空白或模板简历时，后端 `_prefill_template_basics()` 直接用默认条目预填 `basics` 并清理模板占位值，不再每轮注入大模型提示词；检索接口的卡片也带 `is_default`。
 - **可见性**：`search_library` 只返回当前用户、`enabled` 的条目；所有端点都带 `user_id` 过滤，跨用户 `fragment_id` 按 404 处理。
 - **前端确认卡**：`ResumeAiChatPanel` 的待确认卡同时看 `optimized_resume_data` 与 `pending_info_fragments`：主按钮是「应用」（只有信息条目时叫「保存到信息库」），有简历改动时多一个次要的「逐条审阅」，另有「放弃」；两种状态的结果文案分开（修改已生效 / 信息已保存到信息库）。
 

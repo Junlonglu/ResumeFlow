@@ -111,24 +111,30 @@ describe("update_resume", () => {
     assert.equal(state.pendingChange, null);
   });
 
-  it("stacks a second call on the pending snapshot and keeps both summaries", async () => {
-    // 第一轮：改工作经历，后端返回整份快照。
+  it("stacks a second call on the pending snapshot, forwards origin baseline, and avoids stale diff summaries", async () => {
+    const originResume = { basics: { name: "张三", location: "广州" }, work: [{ id: "w1", position: "后端" }] };
+    // 第一次：导入信息库 + 改工作经历，后端返回整份快照与起算基线。
     const first = new Response(
       JSON.stringify({
         data: {
           ok: true,
-          optimized_resume_data: { basics: { name: "张三" }, work: [{ id: "w1", position: "实习生" }] },
-          suggestions: ["已修改：工作经历（1 条）"],
+          optimized_resume_data: { basics: { name: "张三", location: "广州" }, work: [{ id: "w1", position: "实习生" }] },
+          suggestions: ["导入信息库：蓝桥杯", "已修改：工作经历（1 条）"],
+          base_revision: 3,
+          base_resume_data: originResume,
         },
       }),
       { status: 200, headers: { "content-type": "application/json" } },
     );
+    // 第二次：后端已按真实简历返回全量累计 diff 摘要，不再拼接旧 diff 摘要但保留同轮导入标签。
     const second = new Response(
       JSON.stringify({
         data: {
           ok: true,
           optimized_resume_data: { basics: { name: "张三", location: "深圳" }, work: [{ id: "w1", position: "实习生" }] },
-          suggestions: ["已修改：基本信息（1 项）"],
+          suggestions: ["已修改：工作经历（1 条）", "已修改：基本信息（所在城市）"],
+          base_revision: 3,
+          base_resume_data: originResume,
         },
       }),
       { status: 200, headers: { "content-type": "application/json" } },
@@ -139,18 +145,24 @@ describe("update_resume", () => {
       tool.execute("call_x", { changes } as never, undefined as never, undefined as never, undefined as never);
 
     await execute([{ section: "work", items: [{ id: "w1", position: "实习生" }] }]);
-    // 第二次请求必须带上第一次的快照，否则后端会从库里的旧数据重算，把第一次改动丢掉。
     assert.equal(calls[0].body.base_resume_data, undefined);
     const secondResult: any = await execute([{ section: "basics", fields: { location: "深圳" } }]);
     assert.deepEqual(calls[1].body.base_resume_data, {
-      basics: { name: "张三" },
+      basics: { name: "张三", location: "广州" },
       work: [{ id: "w1", position: "实习生" }],
     });
+    assert.equal(calls[1].body.origin_revision, 3);
+    assert.deepEqual(calls[1].body.origin_resume_data, originResume);
     assert.deepEqual(state.pendingChange?.optimized_resume_data, {
       basics: { name: "张三", location: "深圳" },
       work: [{ id: "w1", position: "实习生" }],
     });
-    assert.deepEqual(state.pendingChange?.suggestions, ["已修改：工作经历（1 条）", "已修改：基本信息（1 项）"]);
+    assert.deepEqual(state.pendingChange?.base_resume_data, originResume);
+    assert.deepEqual(state.pendingChange?.suggestions, [
+      "导入信息库：蓝桥杯",
+      "已修改：工作经历（1 条）",
+      "已修改：基本信息（所在城市）",
+    ]);
     assert.match(String(secondResult.content[0].text), /工作经历（1 条）/);
   });
 
@@ -206,5 +218,123 @@ describe("update_resume", () => {
     );
     assert.equal(result.details.category, "infra");
     assert.match(String(result.content[0].text), /ECONNREFUSED/);
+  });
+
+  it("remembers reset_pending across multiple calls in the same turn", async () => {
+    const first = new Response(
+      JSON.stringify({
+        data: {
+          ok: true,
+          optimized_resume_data: { basics: { name: "张三" }, work: [{ id: "w1", position: "后端" }] },
+          suggestions: ["已修改：工作经历（1 条）"],
+          base_revision: 5,
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+    const second = new Response(
+      JSON.stringify({
+        data: {
+          ok: true,
+          optimized_resume_data: { basics: { name: "张三", location: "杭州" }, work: [{ id: "w1", position: "后端" }] },
+          suggestions: ["已修改：工作经历（1 条）", "已修改：基本信息（所在城市）"],
+          base_revision: 5,
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+    const queue = [first, second];
+    const { tool, calls, state } = buildTool(() => queue.shift()!);
+
+    await tool.execute(
+      "c_reset_1",
+      { changes: [{ section: "work", items: [{ id: "w1", position: "后端" }] }], reset_pending: true } as never,
+      undefined as never,
+      undefined as never,
+      undefined as never,
+    );
+    assert.equal(calls[0].body.reset_pending, true);
+    assert.equal(calls[0].body.base_resume_data, undefined);
+
+    // 同轮第二次不传 reset_pending：叠在第一次结果上，但整轮 reset_pending 标记依然保留。
+    await tool.execute(
+      "c_reset_2",
+      { changes: [{ section: "basics", fields: { location: "杭州" } }] } as never,
+      undefined as never,
+      undefined as never,
+      undefined as never,
+    );
+    assert.equal(calls[1].body.reset_pending, undefined);
+    assert.deepEqual(calls[1].body.base_resume_data, {
+      basics: { name: "张三" },
+      work: [{ id: "w1", position: "后端" }],
+    });
+    assert.equal(state.resetPending, true);
+    assert.equal(state.pendingChange?.reset_pending, true);
+    assert.equal(state.pendingChange?.base_revision, 5);
+  });
+
+  it("handles reverted responses when stacked changes cancel back to real resume", async () => {
+    const { tool, state } = buildTool(
+      () =>
+        new Response(
+          JSON.stringify({ data: { ok: true, reverted: true, suggestions: ["已撤销待确认修改"] } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+    const result: any = await tool.execute(
+      "c_revert",
+      { changes: [{ section: "basics", fields: { location: "广州" } }] } as never,
+      undefined as never,
+      undefined as never,
+      undefined as never,
+    );
+    assert.equal(result.details.ok, true);
+    assert.equal(result.details.reverted, true);
+    assert.equal(state.resetPending, true);
+    assert.equal(state.pendingChange?.reverted, true);
+    assert.equal(state.pendingChange?.optimized_resume_data, null);
+  });
+
+  it("sends reset_pending on a subsequent call in the same turn after a revert so old draft never resurrects", async () => {
+    const queue = [
+      new Response(JSON.stringify({ data: { ok: true, reverted: true, suggestions: ["已撤销待确认修改"] } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+      new Response(
+        JSON.stringify({
+          data: {
+            ok: true,
+            optimized_resume_data: { summary: { content: "新简介" } },
+            suggestions: ["已修改：个人简介内容"],
+            base_revision: 4,
+            base_resume_data: { summary: { content: "旧简介" } },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    ];
+    const { tool, calls, state } = buildTool(() => queue.shift()!);
+
+    await tool.execute(
+      "c_rev_1",
+      { changes: [{ section: "basics", fields: { location: "广州" } }] } as never,
+      undefined as never,
+      undefined as never,
+      undefined as never,
+    );
+    await tool.execute(
+      "c_rev_2",
+      { changes: [{ section: "summary", fields: { content: "新简介" } }] } as never,
+      undefined as never,
+      undefined as never,
+      undefined as never,
+    );
+
+    assert.equal(calls[1].body.reset_pending, true, "撤销后同轮再次修改必须传 reset_pending，防止复活旧暂存");
+    assert.equal(calls[1].body.base_resume_data, undefined);
+    assert.deepEqual(state.pendingChange?.suggestions, ["已修改：个人简介内容"]);
+    assert.equal(state.pendingChange?.reset_pending, true);
   });
 });

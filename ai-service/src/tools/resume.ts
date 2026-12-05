@@ -100,7 +100,7 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
     description:
       "把改动写进简历。changes 里每项声明一个模块：列表模块用 items（带 id 是改，不带是新增）与 removed_ids，" +
       "对象模块（basics/summary/layout）用 fields；也可以只给 from_library 把信息库条目导入简历。" +
-      "系统会按 id 合并并校验，生成一份待确认修改，用户点应用后才写入。",
+      "系统会自动在未确认暂存上按 id 叠加并生成待确认修改（用户明确要求放弃前轮改动时传 reset_pending: true），用户点应用后才写入。",
     parameters: Type.Object({
       changes: Type.Optional(
         Type.Array(
@@ -139,14 +139,20 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
           description: "信息库条目 id（来自 search_library），按 id 导入对应模块",
         }),
       ),
+      reset_pending: Type.Optional(
+        Type.Boolean({
+          description: "默认 false（自动叠加上一轮未应用的暂存修改）；仅当用户明确要求放弃前轮待确认改动时传 true",
+        }),
+      ),
     }),
     async execute(
       _toolCallId,
-      params: { changes?: ResumeChange[]; from_library?: Array<number | string> },
+      params: { changes?: ResumeChange[]; from_library?: Array<number | string>; reset_pending?: boolean },
       signal,
     ): Promise<ToolResult> {
       const updates = toUpdates(Array.isArray(params?.changes) ? params.changes : []);
       const fromLibrary = normalizeFragmentIds(params?.from_library);
+      const resetPending = params?.reset_pending === true;
       if (!updates.length && !fromLibrary.length) {
         return {
           content: [
@@ -171,6 +177,8 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
         };
       }
 
+      const prevPending = deps.state.pendingChange;
+      const effectiveReset = resetPending || (deps.state.resetPending && !prevPending?.optimized_resume_data);
       const url = `${deps.fastapiBaseUrl.replace(/\/+$/, "")}/api/ai/service/tool/update-resume`;
       let resp: Response;
       let rawText: string;
@@ -184,10 +192,17 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
             session_id: deps.sessionId,
             updates,
             from_library: fromLibrary,
-            // 本轮已有待确认快照时带上它：后端从这份快照起算，同一轮里第二次
-            // 改动才叠在第一次上面，而不是回到库里的旧数据（RF-019）。
-            ...(deps.state.pendingChange
-              ? { base_resume_data: deps.state.pendingChange.optimized_resume_data }
+            ...(effectiveReset ? { reset_pending: true } : {}),
+            // 本轮已有待确认快照且本次未要求重置时带上它及起算基线：同轮第二次改动叠在第一次上面，
+            // 且期间若用户手改保存，后端可凭 origin_* 先 rebase 再叠加（RF-019）。
+            ...(!resetPending && prevPending?.optimized_resume_data
+              ? {
+                  base_resume_data: prevPending.optimized_resume_data,
+                  ...(typeof prevPending.base_revision === "number" ? { origin_revision: prevPending.base_revision } : {}),
+                  ...(prevPending.base_resume_data && typeof prevPending.base_resume_data === "object"
+                    ? { origin_resume_data: prevPending.base_resume_data }
+                    : {}),
+                }
               : {}),
           }),
           signal: toolHttpSignal(signal),
@@ -220,14 +235,49 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
         };
       }
 
+      if (resetPending) {
+        deps.state.resetPending = true;
+      }
+
+      if (data.reverted === true) {
+        // 撤销后同步置位 resetPending：若同轮后续再次改简历，不能再去捞数据库里的旧暂存。
+        deps.state.resetPending = true;
+        deps.state.pendingChange = {
+          optimized_resume_data: null,
+          suggestions: ["已撤销待确认修改"],
+          reverted: true,
+          reset_pending: true,
+        };
+        return {
+          content: [
+            {
+              type: "text",
+              text: "已撤销之前的待确认修改，恢复为当前简历原状。请简洁告知用户。",
+            },
+          ],
+          details: { ok: true, reverted: true, suggestions: ["已撤销待确认修改"] },
+        };
+      }
+
       const freshSuggestions = Array.isArray(data.suggestions)
         ? (data.suggestions as string[]).filter((item) => typeof item === "string")
         : [];
-      // 一轮里可能调用多次（先改工作、再改项目）。待确认快照以后端返回的为准——
-      // 它已经叠在前一次的结果上；摘要累积去重，否则模型只汇报最后一次，用户
-      // 以为另一处没改（RF-019）。
-      const suggestions = mergeSuggestions(deps.state.pendingChange?.suggestions, freshSuggestions);
-      deps.state.pendingChange = { optimized_resume_data: data.optimized_resume_data, suggestions };
+      // 后端已按真实简历计算全量累计 diff 摘要，直接以 freshSuggestions 为准；
+      // 仅额外保留同轮前面调用产生的「导入信息库：…」标签，避免重复或滞留旧 diff 摘要。
+      const priorImportLabels = resetPending
+        ? []
+        : (deps.state.pendingChange?.suggestions ?? []).filter((item) => item.startsWith("导入信息库："));
+      const suggestions = mergeSuggestions(priorImportLabels, freshSuggestions);
+      const baseRevision = typeof data.base_revision === "number" ? data.base_revision : undefined;
+      const baseResumeData =
+        data.base_resume_data && typeof data.base_resume_data === "object" ? data.base_resume_data : undefined;
+      deps.state.pendingChange = {
+        optimized_resume_data: data.optimized_resume_data,
+        suggestions,
+        ...(baseRevision !== undefined ? { base_revision: baseRevision } : {}),
+        ...(baseResumeData !== undefined ? { base_resume_data: baseResumeData } : {}),
+        ...(deps.state.resetPending ? { reset_pending: true } : {}),
+      };
       const summary = suggestions.join("；") || "简历修改";
       return {
         content: [

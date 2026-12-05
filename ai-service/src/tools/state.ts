@@ -2,6 +2,10 @@
 export interface PendingChange {
   optimized_resume_data: unknown;
   suggestions: string[];
+  base_revision?: number | null;
+  base_resume_data?: unknown;
+  reset_pending?: boolean;
+  reverted?: boolean;
 }
 
 export interface AskedQuestion {
@@ -13,8 +17,10 @@ export interface TurnState {
   pendingChange: PendingChange | null;
   pendingFragments: Array<Record<string, unknown>> | null;
   askedQuestions: AskedQuestion[] | null;
+  /** 同轮内只要有任意一次 update_resume 传了 reset_pending，整轮均记住，落库时不继承前轮旧提案。 */
+  resetPending: boolean;
 }
 
 export function createTurnState(): TurnState {
-  return { pendingChange: null, pendingFragments: null, askedQuestions: null };
+  return { pendingChange: null, pendingFragments: null, askedQuestions: null, resetPending: false };
 }

@@ -247,13 +247,45 @@ def list_chat_messages(
     limit: int = 80,
     after_id: int | None = None,
     session_id: int | None = None,
+    resume: Any | None = None,
 ) -> list[AiChatMessageOut]:
     session = get_or_create_chat_session(db, user_id, resume_id, session_id)
     query = select(AiChatMessage).where(AiChatMessage.session_id == session.id, AiChatMessage.user_id == user_id)
     if after_id is not None:
         query = query.where(AiChatMessage.id > after_id)
     messages = list(db.scalars(query.order_by(AiChatMessage.id.desc()).limit(limit)))
-    return [_message_out(message) for message in reversed(messages)]
+    ordered = list(reversed(messages))
+    if resume is None:
+        return [_message_out(message) for message in ordered]
+
+    from app.services.ai_chat.changes import effective_pending_snapshot
+    from app.services.ai_chat.common import ACTION_PENDING
+
+    out: list[AiChatMessageOut] = []
+    for message in ordered:
+        item = _message_out(message)
+        if (
+            message.action_status == ACTION_PENDING
+            and message.optimized_resume_data
+            and getattr(message, "base_revision", None) is not None
+            and getattr(resume, "revision", None) is not None
+            and int(message.base_revision) != int(resume.revision)
+        ):
+            effective, suggestions = effective_pending_snapshot(message, resume)
+            if effective is not None:
+                item = item.model_copy(update={"optimized_resume_data": effective, "suggestions": suggestions})
+            else:
+                fallback_fragments = getattr(message, "pending_info_fragments", None) or []
+                fallback_suggestions = [
+                    str(fragment.get("title") or "信息")
+                    for fragment in fallback_fragments
+                    if isinstance(fragment, dict)
+                ]
+                item = item.model_copy(
+                    update={"optimized_resume_data": None, "suggestions": fallback_suggestions}
+                )
+        out.append(item)
+    return out
 
 
 def clear_chat_messages(
