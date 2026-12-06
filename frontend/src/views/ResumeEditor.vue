@@ -348,6 +348,7 @@ const {
   regenerate: regenerateChatMessage,
   stopTurn: stopChatTurn,
   decide: resolveChatDecision,
+  submitFeedback: submitChatFeedback,
   clear: clearChatMessages,
   startNewSession: startNewChatSession,
   reset: resetChatSession,
@@ -1022,6 +1023,7 @@ async function sendInitialPrompt() {
                   @confirm="resolveChatDecision($event, 'apply')"
                   @save-as="openSaveAsFromChat"
                   @reject="resolveChatDecision($event, 'reject')"
+                  @feedback="submitChatFeedback"
                   @answer-questions="handleAnswerQuestions"
                   @dismiss-points-warning="insufficientPointsMessage = ''"
                   @review="goToReviewMode"

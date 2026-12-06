@@ -105,6 +105,32 @@ export const decideResumeChatChangeApi = (
     ...(action === "apply" && mergedResumeData ? { merged_resume_data: mergedResumeData } : {}),
     ...(expectRevision != null ? { expect_revision: expectRevision } : {}),
   })
+export type ChatFeedbackRating = "up" | "down"
+export type ChatFeedbackReason = "hallucination" | "off_target" | "generic_copy" | "tool_error"
+
+export const CHAT_FEEDBACK_REASON_OPTIONS: ReadonlyArray<{ value: ChatFeedbackReason; label: string }> = [
+  { value: "hallucination", label: "编造/事实有误" },
+  { value: "off_target", label: "没按要求改" },
+  { value: "generic_copy", label: "内容空泛/套话多" },
+  { value: "tool_error", label: "操作失败/格式错" },
+]
+
+export interface ChatFeedbackResponse {
+  id: number
+  feedback_rating?: ChatFeedbackRating | null
+  feedback_reason?: ChatFeedbackReason | null
+}
+
+export const submitResumeChatFeedbackApi = (
+  resumeId: number,
+  messageId: number,
+  payload: { rating: ChatFeedbackRating | null; reason?: ChatFeedbackReason | null },
+) =>
+  request.post<ChatFeedbackResponse, ChatFeedbackResponse>(
+    `/ai/resume-chat/${resumeId}/messages/${messageId}/feedback`,
+    payload,
+  )
+
 export const getAiCapabilityApi = () => request.get<AiCapability, AiCapability>("/ai/capability")
 export const getMyAiRecordsApi = (params: Record<string, unknown>) => request.get<any, any>("/ai/records", { params })
 export const getFlowPointSummaryApi = () => request.get<FlowPointSummary, FlowPointSummary>("/ai/flow-points")

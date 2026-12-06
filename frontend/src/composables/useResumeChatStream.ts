@@ -7,13 +7,17 @@ import {
   isSilentStreamError,
   regenerateResumeChatMessageStreamApi,
   sendResumeChatMessageStreamApi,
+  submitResumeChatFeedbackApi,
   type AiChatAttachment,
+  type ChatFeedbackRating,
+  type ChatFeedbackReason,
   type PendingQuestion,
   type ToolStep,
 } from "@/api/ai"
 import { useChatStore } from "@/stores/chat"
 import { ApiError, isConflictError } from "@/api/request"
 import { errorMessage, isAbortError } from "@/utils/errorText"
+import { showGlobalToast } from "@/utils/toast"
 import type { ChatMessage } from "@/types/chat"
 
 /** 回合种类：首轮发送与重新生成共享同一套流式处理，只有文案与收尾分支不同。 */
@@ -89,6 +93,13 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
    */
   let activeTurn: AbortController | null = null
   let loadSeq = 0
+  // 单条消息的赞/踩与原因标签按序串行提交，防止“点踩→立刻选原因”并发乱序或回滚覆盖最新状态。
+  const feedbackSeqById = new Map<number, number>()
+  const feedbackQueueById = new Map<number, Promise<void>>()
+  const confirmedFeedbackById = new Map<
+    number,
+    { rating: ChatFeedbackRating | null; reason: ChatFeedbackReason | null }
+  >()
 
   function isInsufficientPointsError(err: unknown): boolean {
     if (err instanceof ApiError && err.status === 402) return true
@@ -462,6 +473,67 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     }
   }
 
+  function submitFeedback(
+    message: ChatMessage,
+    rating: ChatFeedbackRating | null,
+    reason?: ChatFeedbackReason | null,
+  ): Promise<void> {
+    if (!message || message.role !== "assistant" || message.streaming) return Promise.resolve()
+    const numericId = Number(message.id)
+    if (!Number.isFinite(numericId) || typeof message.id === "string") return Promise.resolve()
+    const targetResumeId = options.resumeId.value
+    if (!targetResumeId) return Promise.resolve()
+
+    if (!confirmedFeedbackById.has(numericId)) {
+      confirmedFeedbackById.set(numericId, {
+        rating: message.feedback_rating ?? null,
+        reason: message.feedback_reason ?? null,
+      })
+    }
+
+    const seq = (feedbackSeqById.get(numericId) ?? 0) + 1
+    feedbackSeqById.set(numericId, seq)
+    const nextReason = rating === "down" ? (reason ?? null) : null
+    message.feedback_rating = rating
+    message.feedback_reason = nextReason
+
+    const prev = feedbackQueueById.get(numericId) ?? Promise.resolve()
+    const run = prev.then(async () => {
+      if (options.resumeId.value !== targetResumeId) return
+      try {
+        const updated = await submitResumeChatFeedbackApi(targetResumeId, numericId, {
+          rating,
+          reason: nextReason,
+        })
+        if (options.resumeId.value !== targetResumeId) return
+        const serverState = {
+          rating: updated?.feedback_rating ?? null,
+          reason: updated?.feedback_reason ?? null,
+        }
+        confirmedFeedbackById.set(numericId, serverState)
+        if (feedbackSeqById.get(numericId) === seq) {
+          message.feedback_rating = serverState.rating
+          message.feedback_reason = serverState.reason
+        }
+      } catch (err: unknown) {
+        if (options.resumeId.value !== targetResumeId) return
+        if (feedbackSeqById.get(numericId) === seq) {
+          const confirmed = confirmedFeedbackById.get(numericId)
+          message.feedback_rating = confirmed?.rating ?? null
+          message.feedback_reason = confirmed?.reason ?? null
+          showGlobalToast(errorMessage(err, "反馈提交失败，请稍后重试"), "error")
+        }
+      } finally {
+        if (feedbackQueueById.get(numericId) === run) {
+          feedbackQueueById.delete(numericId)
+          confirmedFeedbackById.delete(numericId)
+        }
+      }
+    })
+    feedbackQueueById.set(numericId, run)
+    return run
+  }
+
   async function clear() {
     // 清空时先断流：否则被清掉的那条气泡还会继续接收 delta。
     cancelTurn()
@@ -508,6 +580,9 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     decisionLoadingId.value = null
     sessionSwitchLock.value = false
     jdOptimizeArmed.value = false
+    feedbackSeqById.clear()
+    feedbackQueueById.clear()
+    confirmedFeedbackById.clear()
   }
 
   return {
@@ -524,6 +599,7 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     regenerate,
     stopTurn,
     decide,
+    submitFeedback,
     clear,
     startNewSession,
     reset,

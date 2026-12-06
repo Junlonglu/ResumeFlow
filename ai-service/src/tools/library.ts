@@ -64,17 +64,20 @@ export function createLibraryTools(deps: LibraryToolsDeps): ToolDefinition[] {
         });
         rawText = await resp.text();
       } catch (err) {
+        const detail = fetchFailureDetail(err);
+        const reasonCode = err instanceof Error && err.name === "TimeoutError" ? "timeout" : "network_error";
         return {
-          content: [{ type: "text", text: `信息库暂时读不到（${fetchFailureDetail(err)}）。${categoryGuidance("infra")}` }],
-          details: { ok: false, category: "infra" },
+          content: [{ type: "text", text: `信息库暂时读不到（${detail}）。${categoryGuidance("infra")}` }],
+          details: { ok: false, category: "infra", reason: detail, reason_code: reasonCode },
         };
       }
       const parsed = jsonOrText(rawText, resp.headers.get("content-type"));
       const data = (parsed as { data?: Record<string, unknown> } | null)?.data ?? null;
       if (!resp.ok || !data || data.ok !== true) {
+        const reason = `信息库检索失败（状态码 ${resp.status}）`;
         return {
-          content: [{ type: "text", text: `信息库检索失败（状态码 ${resp.status}）。${categoryGuidance("infra")}` }],
-          details: { ok: false, category: "infra" },
+          content: [{ type: "text", text: `${reason}。${categoryGuidance("infra")}` }],
+          details: { ok: false, category: "infra", reason, reason_code: "http_error" },
         };
       }
       const items = Array.isArray(data.items) ? data.items : [];
@@ -119,7 +122,13 @@ export function createLibraryTools(deps: LibraryToolsDeps): ToolDefinition[] {
       if (!items.length) {
         return {
           content: [{ type: "text", text: "没有要保存的内容。请说明要沉淀哪几条信息。" }],
-          details: { ok: false },
+          details: {
+            ok: false,
+            category: "business",
+            reason: "没有要保存的内容",
+            reason_code: "empty_proposal",
+            reason_path: "items",
+          },
         };
       }
       let resp: Response;
@@ -138,9 +147,11 @@ export function createLibraryTools(deps: LibraryToolsDeps): ToolDefinition[] {
         });
         rawText = await resp.text();
       } catch (err) {
+        const detail = fetchFailureDetail(err);
+        const reasonCode = err instanceof Error && err.name === "TimeoutError" ? "timeout" : "network_error";
         return {
-          content: [{ type: "text", text: `信息库暂时写不了（${fetchFailureDetail(err)}）。${categoryGuidance("infra")}` }],
-          details: { ok: false, category: "infra" },
+          content: [{ type: "text", text: `信息库暂时写不了（${detail}）。${categoryGuidance("infra")}` }],
+          details: { ok: false, category: "infra", reason: detail, reason_code: reasonCode },
         };
       }
       const parsed = jsonOrText(rawText, resp.headers.get("content-type"));

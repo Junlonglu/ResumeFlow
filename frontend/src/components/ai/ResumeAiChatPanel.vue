@@ -1,13 +1,20 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { RouterLink } from "vue-router"
-import { AlertCircle, Check, CheckCircle2, Copy, LoaderCircle, Bot, HelpCircle, RotateCcw, X } from "lucide-vue-next"
+import { AlertCircle, Check, CheckCircle2, Copy, LoaderCircle, Bot, HelpCircle, RotateCcw, ThumbsDown, ThumbsUp, X } from "lucide-vue-next"
 import Button from "@/components/ui/button/Button.vue"
 import AiComposer from "@/components/ai/AiComposer.vue"
 import { CHAT_SKILLS, type ChatSkill } from "@/components/ai/chatSkills"
 import { renderMarkdown } from "@/lib/markdown"
 import { showGlobalToast } from "@/utils/toast"
-import type { AiChatAttachment, AiChatModelOption, ToolStep } from "@/api/ai"
+import {
+  CHAT_FEEDBACK_REASON_OPTIONS,
+  type AiChatAttachment,
+  type AiChatModelOption,
+  type ChatFeedbackRating,
+  type ChatFeedbackReason,
+  type ToolStep,
+} from "@/api/ai"
 import type { ChatMessage } from "@/types/chat"
 import type { ChatModelChoice } from "@/composables/useChatModels"
 import ToolSteps from "@/components/ai/ToolSteps.vue"
@@ -43,6 +50,7 @@ const emit = defineEmits<{
   "save-as": [message: ChatMessage]
   reject: [message: ChatMessage]
   review: [message: ChatMessage]
+  feedback: [message: ChatMessage, rating: ChatFeedbackRating | null, reason?: ChatFeedbackReason | null]
   "answer-questions": [message: ChatMessage]
   "dismiss-points-warning": []
   "update:selectedModelId": [modelId: string | number | null]
@@ -127,16 +135,60 @@ async function copyReply(message: ChatMessage) {
   }
 }
 
+/** 当前展开点踩原因标签行的助手消息 ID；选完或点收起即关闭。 */
+const feedbackReasonOpenId = ref<number | string | null>(null)
+
+function isPersistedMessage(message: ChatMessage): boolean {
+  return typeof message.id === "number" && Number.isFinite(message.id)
+}
+
+function feedbackReasonLabel(reason: ChatFeedbackReason | null | undefined): string {
+  if (!reason) return ""
+  return CHAT_FEEDBACK_REASON_OPTIONS.find((item) => item.value === reason)?.label ?? ""
+}
+
+function toggleThumbsUp(message: ChatMessage) {
+  if (!isPersistedMessage(message)) return
+  if (feedbackReasonOpenId.value === message.id) feedbackReasonOpenId.value = null
+  const next: ChatFeedbackRating | null = message.feedback_rating === "up" ? null : "up"
+  emit("feedback", message, next, null)
+}
+
+function toggleThumbsDown(message: ChatMessage) {
+  if (!isPersistedMessage(message)) return
+  if (message.feedback_rating === "down") {
+    feedbackReasonOpenId.value = null
+    emit("feedback", message, null, null)
+    return
+  }
+  feedbackReasonOpenId.value = message.id
+  emit("feedback", message, "down", null)
+}
+
+function selectFeedbackReason(message: ChatMessage, reason: ChatFeedbackReason) {
+  if (!isPersistedMessage(message)) return
+  const nextReason = message.feedback_reason === reason ? null : reason
+  emit("feedback", message, "down", nextReason)
+  feedbackReasonOpenId.value = null
+}
+
+function openFeedbackReasons(message: ChatMessage) {
+  feedbackReasonOpenId.value = feedbackReasonOpenId.value === message.id ? null : message.id
+}
+
 onBeforeUnmount(() => {
   if (copyTimer) clearTimeout(copyTimer)
 })
 
-// 切换会话或列表清空时，避免残留的 regenerateSource 指向旧会话消息
+// 切换会话或列表清空时，避免残留的 regenerateSource / 点踩原因展开态指向旧会话消息
 watch(
   () => props.messages,
   (list) => {
     if (regenerateSource.value && !list.some((item) => item.id === regenerateSource.value?.id)) {
       regenerateSource.value = null
+    }
+    if (feedbackReasonOpenId.value !== null && !list.some((item) => item.id === feedbackReasonOpenId.value)) {
+      feedbackReasonOpenId.value = null
     }
   },
 )
@@ -381,12 +433,84 @@ watch(
                   <span class="whitespace-nowrap">重新生成</span>
                 </button>
               </div>
-              <div v-else-if="message.role === 'assistant' && !message.streaming && message.content" class="touch-always-visible mt-1.5 flex items-center gap-2 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
-                <button type="button" class="hit-area inline-flex items-center gap-1 text-xs font-medium text-zinc-400 hover:text-zinc-800 transition-colors" aria-label="复制回复" @click="copyReply(message)">
-                  <Check v-if="copiedId === message.id" class="h-3 w-3 shrink-0 text-emerald-600" stroke-width="2" />
-                  <Copy v-else class="h-3 w-3 shrink-0" stroke-width="1.75" />
-                  <span class="whitespace-nowrap">{{ copiedId === message.id ? "已复制" : "复制" }}</span>
-                </button>
+              <div v-else-if="message.role === 'assistant' && !message.streaming && message.content" class="mt-1.5 space-y-2">
+                <div
+                  class="touch-always-visible flex flex-wrap items-center gap-1.5 transition-opacity"
+                  :class="
+                    message.feedback_rating || feedbackReasonOpenId === message.id
+                      ? 'opacity-100'
+                      : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
+                  "
+                >
+                  <button
+                    type="button"
+                    class="hit-area inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-400 transition-colors hover:bg-wb-hover hover:text-zinc-800"
+                    aria-label="复制回复"
+                    @click="copyReply(message)"
+                  >
+                    <Check v-if="copiedId === message.id" class="h-3 w-3 shrink-0 text-emerald-600" stroke-width="2" />
+                    <Copy v-else class="h-3 w-3 shrink-0" stroke-width="1.75" />
+                    <span class="whitespace-nowrap">{{ copiedId === message.id ? "已复制" : "复制" }}</span>
+                  </button>
+                  <template v-if="isPersistedMessage(message)">
+                    <button
+                      type="button"
+                      class="hit-area inline-flex items-center justify-center rounded-md p-1 text-xs transition-colors hover:bg-wb-hover"
+                      :class="message.feedback_rating === 'up' ? 'bg-zinc-100 text-emerald-600' : 'text-zinc-400 hover:text-zinc-800'"
+                      :aria-label="message.feedback_rating === 'up' ? '取消有帮助' : '有帮助'"
+                      :aria-pressed="message.feedback_rating === 'up'"
+                      @click="toggleThumbsUp(message)"
+                    >
+                      <ThumbsUp class="h-3 w-3 shrink-0" stroke-width="1.75" />
+                    </button>
+                    <button
+                      type="button"
+                      class="hit-area inline-flex items-center justify-center rounded-md p-1 text-xs transition-colors hover:bg-wb-hover"
+                      :class="message.feedback_rating === 'down' ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-400 hover:text-zinc-800'"
+                      :aria-label="message.feedback_rating === 'down' ? '取消没帮助' : '没帮助'"
+                      :aria-pressed="message.feedback_rating === 'down'"
+                      @click="toggleThumbsDown(message)"
+                    >
+                      <ThumbsDown class="h-3 w-3 shrink-0" stroke-width="1.75" />
+                    </button>
+                    <button
+                      v-if="message.feedback_rating === 'down' && feedbackReasonOpenId !== message.id"
+                      type="button"
+                      class="rounded-md px-1.5 py-0.5 text-xs text-zinc-500 transition-colors hover:bg-wb-hover hover:text-zinc-800"
+                      @click="openFeedbackReasons(message)"
+                    >
+                      {{ feedbackReasonLabel(message.feedback_reason) || "补充原因" }}
+                    </button>
+                  </template>
+                </div>
+                <div
+                  v-if="message.feedback_rating === 'down' && feedbackReasonOpenId === message.id"
+                  class="flex flex-wrap items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-2.5 py-2"
+                >
+                  <span class="mr-0.5 text-xs text-zinc-500">哪里不好？（可选）</span>
+                  <button
+                    v-for="option in CHAT_FEEDBACK_REASON_OPTIONS"
+                    :key="option.value"
+                    type="button"
+                    class="rounded-md px-2 py-1 text-xs transition-colors"
+                    :class="
+                      message.feedback_reason === option.value
+                        ? 'bg-zinc-200/70 font-semibold text-zinc-900'
+                        : 'bg-white text-zinc-600 ring-1 ring-zinc-200/80 hover:bg-wb-hover hover:text-zinc-900'
+                    "
+                    @click="selectFeedbackReason(message, option.value)"
+                  >
+                    {{ option.label }}
+                  </button>
+                  <button
+                    type="button"
+                    class="ml-auto inline-flex items-center justify-center rounded-md p-1 text-zinc-400 transition-colors hover:bg-wb-hover hover:text-zinc-700"
+                    aria-label="收起反馈原因"
+                    @click="feedbackReasonOpenId = null"
+                  >
+                    <X class="h-3.5 w-3.5" stroke-width="1.75" />
+                  </button>
+                </div>
               </div>
             </div>
           </article>

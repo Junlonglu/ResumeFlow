@@ -562,12 +562,127 @@ def create_feature_task(
     return task
 
 
+_MAX_TRACE_EVENTS_WITH_FEEDBACK = 250
+
+
+def _build_feedback_event(
+    events: list[dict[str, Any]],
+    *,
+    trace_id: str,
+    source: str,
+    action: str,
+    reason: str | None = None,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    from time import time as _time
+
+    ts = int(now_ms if now_ms is not None else _time() * 1000)
+    start_ts = next((int(ev["ts"]) for ev in events if isinstance(ev.get("ts"), (int, float))), None)
+    end_ts = next(
+        (int(ev["ts"]) for ev in reversed(events) if ev.get("type") == "turn_end" and isinstance(ev.get("ts"), (int, float))),
+        start_ts,
+    )
+    feedback_event: dict[str, Any] = {
+        "v": 1,
+        "seq": len(events),
+        "type": "feedback",
+        "trace_id": trace_id,
+        "ts": ts,
+        "t_ms": max(0, ts - start_ts) if start_ts is not None else 0,
+        "source": source,
+        "action": action,
+    }
+    if reason:
+        feedback_event["reason"] = reason
+    if end_ts is not None:
+        feedback_event["delay_ms"] = max(0, ts - end_ts)
+    return feedback_event
+
+
+def _backfill_early_message_feedback(
+    db: Session,
+    *,
+    trace_id: str,
+    user_id: int | None,
+    events: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """补齐早于轨迹落库到达的用户决策/显式赞踩（消除 SSE result 先于 reportTrace 的窗口）。"""
+    if user_id is None or not hasattr(db, "scalar"):
+        return events
+    from app.models.ai_chat import AiChatMessage
+    from app.schemas.ai_chat import CHAT_FEEDBACK_RATINGS, CHAT_FEEDBACK_REASONS
+
+    try:
+        msg = db.scalar(
+            select(AiChatMessage)
+            .where(
+                AiChatMessage.trace_id == trace_id,
+                AiChatMessage.user_id == user_id,
+                AiChatMessage.role == "assistant",
+            )
+            .order_by(AiChatMessage.id.desc())
+            .limit(1)
+        )
+    except Exception:
+        return events
+    if msg is None:
+        return events
+
+    existing_sources = {
+        ev.get("source")
+        for ev in events
+        if isinstance(ev, dict) and ev.get("type") == "feedback"
+    }
+    merged = list(events)
+    if (
+        "decision" not in existing_sources
+        and getattr(msg, "action_status", None) in ("applied", "rejected")
+        and len(merged) < _MAX_TRACE_EVENTS_WITH_FEEDBACK
+    ):
+        merged.append(
+            _build_feedback_event(
+                merged,
+                trace_id=trace_id,
+                source="decision",
+                action=str(msg.action_status),
+            )
+        )
+    rating = getattr(msg, "feedback_rating", None)
+    raw_reason = getattr(msg, "feedback_reason", None)
+    if (
+        "explicit" not in existing_sources
+        and rating in CHAT_FEEDBACK_RATINGS
+        and len(merged) < _MAX_TRACE_EVENTS_WITH_FEEDBACK
+    ):
+        safe_reason = raw_reason if rating == "down" and raw_reason in CHAT_FEEDBACK_REASONS else None
+        merged.append(
+            _build_feedback_event(
+                merged,
+                trace_id=trace_id,
+                source="explicit",
+                action="thumbs_up" if rating == "up" else "thumbs_down",
+                reason=safe_reason,
+            )
+        )
+    return merged
+
+
 def record_agent_trace(db: Session, payload: AiServiceTraceRequest) -> int:
-    """按 trace_id 幂等写入 Agent L1 轨迹，跨用户覆盖直接拒绝，返回有效事件数。"""
+    """按 trace_id 幂等写入 Agent L1 轨迹，跨用户覆盖直接拒绝，返回本次上报的有效事件数。
+
+    若已有历史 feedback 事件或对应消息已提前产生决策/显式反馈，会一并保留并反映在 row.event_count 中。
+    """
+    from sqlalchemy.orm.attributes import flag_modified
     from app.models.ai_trace import AiAgentTrace
 
     events = [event for event in payload.events if isinstance(event, dict)]
     model_name = payload.model[:120] if isinstance(payload.model, str) and payload.model else None
+    initial_events = _backfill_early_message_feedback(
+        db,
+        trace_id=payload.trace_id,
+        user_id=payload.user_id,
+        events=events,
+    )
     values = {
         "turn_id": payload.turn_id,
         "session_id": payload.session_id,
@@ -576,19 +691,41 @@ def record_agent_trace(db: Session, payload: AiServiceTraceRequest) -> int:
         "outcome": payload.outcome,
         "model": model_name,
         "prompt_versions": payload.prompt_versions or None,
-        "events": events,
-        "event_count": len(events),
+        "events": initial_events,
+        "event_count": len(initial_events),
     }
 
     def _apply_existing(row: AiAgentTrace) -> None:
         existing_uid = getattr(row, "user_id", None)
         if existing_uid is not None and payload.user_id is not None and int(existing_uid) != int(payload.user_id):
             raise AppException("越权：轨迹不属于当前用户", 403)
+        preserved_feedback = [
+            dict(ev)
+            for ev in (getattr(row, "events", None) or [])
+            if isinstance(ev, dict) and ev.get("type") == "feedback"
+        ]
+        merged_events = list(events)
+        if preserved_feedback and not any(ev.get("type") == "feedback" for ev in merged_events):
+            for fb in preserved_feedback:
+                if len(merged_events) >= _MAX_TRACE_EVENTS_WITH_FEEDBACK:
+                    break
+                fb["seq"] = len(merged_events)
+                merged_events.append(fb)
+        merged_events = _backfill_early_message_feedback(
+            db,
+            trace_id=payload.trace_id,
+            user_id=payload.user_id,
+            events=merged_events,
+        )
         for key, value in values.items():
-            setattr(row, key, value)
+            setattr(row, key, merged_events if key == "events" else (len(merged_events) if key == "event_count" else value))
+        if hasattr(row, "_sa_instance_state"):
+            flag_modified(row, "events")
         db.add(row)
 
-    existing = db.scalar(select(AiAgentTrace).where(AiAgentTrace.trace_id == payload.trace_id))
+    existing = db.scalar(
+        select(AiAgentTrace).where(AiAgentTrace.trace_id == payload.trace_id).with_for_update()
+    )
     if existing:
         _apply_existing(existing)
         db.commit()
@@ -600,9 +737,97 @@ def record_agent_trace(db: Session, payload: AiServiceTraceRequest) -> int:
     except IntegrityError:
         # 并发重试同一 trace_id 时回滚后按幂等覆盖更新，同时复核归属。
         db.rollback()
-        existing = db.scalar(select(AiAgentTrace).where(AiAgentTrace.trace_id == payload.trace_id))
+        existing = db.scalar(
+            select(AiAgentTrace).where(AiAgentTrace.trace_id == payload.trace_id).with_for_update()
+        )
         if existing is None:
             raise
         _apply_existing(existing)
         db.commit()
     return len(events)
+
+
+def append_trace_feedback(
+    db: Session,
+    *,
+    user_id: int,
+    action: str,
+    source: str,
+    trace_id: str | None = None,
+    turn_id: int | None = None,
+    reason: str | None = None,
+    commit: bool = True,
+) -> bool:
+    """往对应 L1 轨迹追加一条 feedback 事件（apply / reject / regenerate / thumbs_*）。
+
+    轨迹追写属分析旁路：找不到历史轨迹或遇到异常时只打告警不阻断主流程。
+    已显式传入 trace_id 但尚未落库时，绝不回退按 turn_id 查找，避免在重新生成场景下串写旧轨迹。
+    """
+    if not trace_id and not turn_id:
+        return False
+    if not hasattr(db, "scalar"):
+        return False
+
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.models.ai_trace import AiAgentTrace
+
+    try:
+        row: AiAgentTrace | None = None
+        if trace_id:
+            row = db.scalar(
+                select(AiAgentTrace)
+                .where(
+                    AiAgentTrace.trace_id == trace_id,
+                    AiAgentTrace.user_id == user_id,
+                )
+                .with_for_update()
+            )
+        elif turn_id is not None:
+            row = db.scalar(
+                select(AiAgentTrace)
+                .where(
+                    AiAgentTrace.turn_id == turn_id,
+                    AiAgentTrace.user_id == user_id,
+                )
+                .order_by(AiAgentTrace.id.desc())
+                .limit(1)
+                .with_for_update()
+            )
+        if row is None:
+            return False
+
+        events = [dict(ev) for ev in (row.events or []) if isinstance(ev, dict)]
+        if len(events) >= _MAX_TRACE_EVENTS_WITH_FEEDBACK:
+            return False
+
+        feedback_event = _build_feedback_event(
+            events,
+            trace_id=row.trace_id,
+            source=source,
+            action=action,
+            reason=reason,
+        )
+        events.append(feedback_event)
+        row.events = events
+        row.event_count = len(events)
+        if hasattr(row, "_sa_instance_state"):
+            flag_modified(row, "events")
+        db.add(row)
+        if commit:
+            db.commit()
+        return True
+    except Exception:
+        logger.warning(
+            "追加轨迹 feedback 事件失败 user_id=%s trace_id=%s turn_id=%s action=%s",
+            user_id,
+            trace_id,
+            turn_id,
+            action,
+            exc_info=True,
+        )
+        try:
+            if commit and hasattr(db, "rollback"):
+                db.rollback()
+        except Exception:
+            pass
+        return False

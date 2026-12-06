@@ -54,6 +54,12 @@ class AiChatMessage(Base):
     # total_ms 整回合；生成回复 = total - tool，由看板推导。
     timing: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     pending_questions: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSON, nullable=True)
+    # 触发本条 assistant 回复的用户消息 id（与 ai_agent_traces.turn_id 对齐）及精确轨迹 id。
+    turn_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
+    trace_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    # 用户显式反馈（up / down）及结构化点踩原因枚举（无 PII，可同步写入 L1 轨迹）。
+    feedback_rating: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    feedback_reason: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     action_status: Mapped[str] = mapped_column(String(20), default="none")
     create_time: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
     update_time: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)

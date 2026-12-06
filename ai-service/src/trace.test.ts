@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { argsDigest, createTurnTrace, reportTrace, versionTag, type TraceMeta } from "./trace.js";
+import {
+  argsDigest,
+  classifyToolFailure,
+  computeTaskSuccess,
+  createTurnTrace,
+  reportTrace,
+  sanitizeReasonPath,
+  versionTag,
+  type TraceMeta,
+} from "./trace.js";
 
 const meta: TraceMeta = {
   user_id: 7,
@@ -90,9 +99,168 @@ test("createTurnTrace emits an ordered event stream and only snapshots after end
 
   const turnEnd = payload.events[3] as unknown as Record<string, unknown>;
   assert.equal(turnEnd.outcome, "ok");
+  assert.equal(turnEnd.task_success, null);
+  assert.equal(turnEnd.task_success_basis, "unknown");
   assert.equal(turnEnd.reply_chars, 412);
   assert.deepEqual(turnEnd.usage, { input: 6100, output: 320, cache_read: 2560 });
   assert.ok((payload.events[2].t_ms as number) >= (payload.events[1].t_ms as number));
+});
+
+test("classifyToolFailure maps backend and local failures into L1 reason_code without leaking values", () => {
+  const emptyFields = classifyToolFailure({
+    toolName: "update_resume",
+    isError: false,
+    args: { changes: [{ section: "basics", fields: { phone: "" } }] },
+    result: { details: { ok: false, category: "business", reason: "未提供需要修改的模块内容" } },
+  });
+  assert.equal(emptyFields.reasonCode, "empty_proposal");
+  assert.equal(emptyFields.reasonPath, "changes[0].fields");
+  assert.equal(emptyFields.reasonChars, "未提供需要修改的模块内容".length);
+
+  const unknownField = classifyToolFailure({
+    toolName: "update_resume",
+    isError: false,
+    args: { changes: [{ section: "work", items: [{ company_name: "某机密公司" }] }] },
+    result: {
+      details: {
+        ok: false,
+        category: "validation",
+        reason: "第 1 条记录包含不支持的字段：company_name（该模块支持的字段：company, description）",
+      },
+    },
+  });
+  assert.equal(unknownField.reasonCode, "unknown_field");
+  assert.equal(unknownField.reasonPath, "changes[0].items[0].company_name");
+  assert.ok(!JSON.stringify(unknownField).includes("某机密公司"));
+
+  const localShortCircuit = classifyToolFailure({
+    toolName: "update_resume",
+    isError: false,
+    result: {
+      details: {
+        ok: false,
+        category: "business",
+        reason: "未提供需要修改的内容",
+        reason_code: "empty_proposal",
+        reason_path: "changes",
+      },
+    },
+  });
+  assert.equal(localShortCircuit.reasonCode, "empty_proposal");
+  assert.equal(localShortCircuit.reasonPath, "changes");
+  assert.ok(localShortCircuit.reasonChars > 0);
+
+  assert.equal(sanitizeReasonPath("changes[0].fields"), "changes[0].fields");
+  assert.equal(sanitizeReasonPath("包含中文简历内容"), null);
+});
+
+test("classifyToolFailure locates the failing entry across multiple update_resume changes", () => {
+  const unknownOnSecond = classifyToolFailure({
+    toolName: "update_resume",
+    isError: false,
+    args: {
+      changes: [
+        { section: "work", items: [{ company: "合法公司" }] },
+        { section: "projects", items: [{ project_title: "非法字段名" }] },
+      ],
+    },
+    result: {
+      details: {
+        ok: false,
+        category: "validation",
+        reason: "第 1 条记录包含不支持的字段：project_title（该模块支持的字段：name, description）",
+      },
+    },
+  });
+  assert.equal(unknownOnSecond.reasonCode, "unknown_field");
+  assert.equal(unknownOnSecond.reasonPath, "changes[1].items[0].project_title");
+
+  const emptyOnSecond = classifyToolFailure({
+    toolName: "update_resume",
+    isError: false,
+    args: {
+      changes: [
+        { section: "work", items: [{ id: "work_1", company: "有内容" }] },
+        { section: "basics", fields: { phone: "   " } },
+      ],
+    },
+    result: {
+      details: { ok: false, category: "business", reason: "未提供需要修改的模块内容" },
+    },
+  });
+  assert.equal(emptyOnSecond.reasonCode, "empty_proposal");
+  assert.equal(emptyOnSecond.reasonPath, "changes[1].fields");
+
+  const badSectionOnSecond = classifyToolFailure({
+    toolName: "update_resume",
+    isError: false,
+    args: {
+      changes: [
+        { section: "work", items: [{ company: "合法" }] },
+        { section: "hobbies", items: [{ name: "篮球" }] },
+      ],
+    },
+    result: {
+      details: { ok: false, category: "validation", reason: "不支持修改的简历模块：hobbies" },
+    },
+  });
+  assert.equal(badSectionOnSecond.reasonCode, "unsupported_section");
+  assert.equal(badSectionOnSecond.reasonPath, "changes[1].section");
+});
+
+test("computeTaskSuccess does not mark tool-failed turns as ok", () => {
+  assert.deepEqual(
+    computeTaskSuccess({ outcome: "ok", toolResults: [{ ok: false }, { ok: false }], hasProposal: false }),
+    { taskSuccess: false, taskSuccessBasis: "all_tools_failed" },
+  );
+  assert.deepEqual(
+    computeTaskSuccess({ outcome: "ok", toolResults: [{ ok: true }, { ok: false }], hasProposal: false }),
+    { taskSuccess: false, taskSuccessBasis: "tool_failed" },
+  );
+  assert.deepEqual(
+    computeTaskSuccess({ outcome: "ok", toolResults: [{ ok: true }], hasProposal: true }),
+    { taskSuccess: null, taskSuccessBasis: "awaiting_decision" },
+  );
+  assert.deepEqual(
+    computeTaskSuccess({ outcome: "ok", toolResults: [], hasProposal: false }),
+    { taskSuccess: null, taskSuccessBasis: "no_tool_call" },
+  );
+  assert.deepEqual(
+    computeTaskSuccess({ outcome: "failed", toolResults: [], hasProposal: false }),
+    { taskSuccess: false, taskSuccessBasis: "turn_error" },
+  );
+});
+
+test("toolResult persists reason_code and reason_path on failure", () => {
+  const trace = createTurnTrace(meta);
+  trace.toolCall({ callId: "c1", name: "update_resume", args: { changes: [{ section: "basics", fields: {} }] } });
+  trace.toolResult({
+    callId: "c1",
+    name: "update_resume",
+    ok: false,
+    category: "business",
+    reasonChars: 12,
+    reasonCode: "empty_proposal",
+    reasonPath: "changes[0].fields",
+    durationMs: 45,
+  });
+  trace.end({
+    outcome: "ok",
+    replyChars: 20,
+    steps: { tool_calls: 1, skills: 0, thinking_chars: 0 },
+    taskSuccess: false,
+    taskSuccessBasis: "all_tools_failed",
+  });
+  const payload = trace.snapshot();
+  assert.ok(payload);
+  const resultEvent = payload.events[2] as Record<string, unknown>;
+  assert.equal(resultEvent.ok, false);
+  assert.equal(resultEvent.reason_code, "empty_proposal");
+  assert.equal(resultEvent.reason_path, "changes[0].fields");
+  assert.equal(resultEvent.reason_chars, 12);
+  const endEvent = payload.events[3] as Record<string, unknown>;
+  assert.equal(endEvent.task_success, false);
+  assert.equal(endEvent.task_success_basis, "all_tools_failed");
 });
 
 test("a failed turn keeps the error message but truncates it", () => {

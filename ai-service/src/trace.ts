@@ -4,7 +4,30 @@ import type { ModelUsage } from "./usage.js";
 
 export const TRACE_SCHEMA_VERSION = 1;
 
-export type TraceEventType = "turn_start" | "tool_call" | "tool_result" | "turn_end";
+export type TraceEventType = "turn_start" | "tool_call" | "tool_result" | "turn_end" | "feedback";
+
+export type ToolReasonCode =
+  | "empty_proposal"
+  | "no_effective_change"
+  | "unknown_field"
+  | "unsupported_section"
+  | "invalid_proposal"
+  | "id_not_found"
+  | "type_mismatch"
+  | "missing_session"
+  | "timeout"
+  | "network_error"
+  | "http_error"
+  | "tool_exception"
+  | "unknown";
+
+export type TaskSuccessBasis =
+  | "turn_error"
+  | "all_tools_failed"
+  | "tool_failed"
+  | "awaiting_decision"
+  | "no_tool_call"
+  | "unknown";
 
 export interface TraceEvent {
   v: number;
@@ -84,6 +107,8 @@ export interface ToolResultInput {
   category?: string;
   durationMs?: number;
   reasonChars?: number;
+  reasonCode?: ToolReasonCode | null;
+  reasonPath?: string | null;
 }
 
 export interface TurnEndInput {
@@ -93,6 +118,8 @@ export interface TurnEndInput {
   usage?: ModelUsage[];
   replyChars: number;
   steps: { tool_calls: number; skills: number; thinking_chars: number };
+  taskSuccess?: boolean | null;
+  taskSuccessBasis?: TaskSuccessBasis;
 }
 
 export interface TurnTracer {
@@ -174,6 +201,225 @@ export function argsDigest(toolName: string, args: unknown): ArgsDigest {
   return digest;
 }
 
+const SAFE_PATH_RE = /^[a-zA-Z0-9_.\[\]-]+$/;
+const ALLOWED_REASON_CODES = new Set<ToolReasonCode>([
+  "empty_proposal",
+  "no_effective_change",
+  "unknown_field",
+  "unsupported_section",
+  "invalid_proposal",
+  "id_not_found",
+  "type_mismatch",
+  "missing_session",
+  "timeout",
+  "network_error",
+  "http_error",
+  "tool_exception",
+  "unknown",
+]);
+
+/** 只保留安全的结构路径（字段名 + 数组下标），拒绝携带任何简历原文或用户输入。 */
+export function sanitizeReasonPath(path: unknown): string | null {
+  if (typeof path !== "string") return null;
+  const trimmed = path.trim();
+  if (!trimmed || trimmed.length > 200 || !SAFE_PATH_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+function hasNonEmptyItemContent(items: unknown[]): boolean {
+  return items.some((item) => {
+    const bag = asRecord(item);
+    return Object.entries(bag).some(([k, v]) => k !== "id" && String(v ?? "").trim().length > 0);
+  });
+}
+
+function inferUpdateResumePath(args: unknown, reason: string, code: ToolReasonCode): string | null {
+  const record = asRecord(args);
+  const changes = Array.isArray(record.changes) ? record.changes : [];
+  if (!changes.length) return "changes";
+
+  if (code === "unknown_field") {
+    const idxMatch = reason.match(/第\s*(\d+)\s*条记录/);
+    const fieldMatch = reason.match(/不支持的字段：([^（(\s]+)/);
+    const firstField = fieldMatch?.[1]?.split("、")[0]?.trim();
+    const itemIdx = idxMatch ? Math.max(0, Number(idxMatch[1]) - 1) : 0;
+    let changeIdx = -1;
+    if (firstField) {
+      changeIdx = changes.findIndex((item) => {
+        const list = asRecord(item).items;
+        if (!Array.isArray(list)) return false;
+        const target = asRecord(list[itemIdx]);
+        return Object.prototype.hasOwnProperty.call(target, firstField);
+      });
+      if (changeIdx < 0) {
+        changeIdx = changes.findIndex((item) => {
+          const list = asRecord(item).items;
+          return Array.isArray(list) && list.some((row) => Object.prototype.hasOwnProperty.call(asRecord(row), firstField));
+        });
+      }
+    }
+    if (changeIdx < 0) {
+      changeIdx = Math.max(
+        0,
+        changes.findIndex((item) => Array.isArray(asRecord(item).items)),
+      );
+    }
+    const suffix = firstField && /^[a-zA-Z0-9_-]+$/.test(firstField) ? `.${firstField}` : "";
+    return sanitizeReasonPath(`changes[${changeIdx}].items[${itemIdx}]${suffix}`);
+  }
+
+  if (code === "empty_proposal") {
+    for (let i = 0; i < changes.length; i++) {
+      const entry = asRecord(changes[i]);
+      const hasRemoved = Array.isArray(entry.removed_ids) && entry.removed_ids.some((id) => String(id ?? "").trim());
+      if (entry.fields !== undefined) {
+        const bag = asRecord(entry.fields);
+        const keys = Object.keys(bag);
+        const emptyKeys = keys.filter((k) => !String(bag[k] ?? "").trim());
+        if (!keys.length || emptyKeys.length === keys.length) {
+          return sanitizeReasonPath(`changes[${i}].fields`);
+        }
+      }
+      if (entry.items !== undefined) {
+        const list = Array.isArray(entry.items) ? entry.items : [];
+        if (!hasRemoved && (!list.length || !hasNonEmptyItemContent(list))) {
+          return sanitizeReasonPath(`changes[${i}].items`);
+        }
+      }
+      if (entry.fields === undefined && entry.items === undefined && !hasRemoved) {
+        return sanitizeReasonPath(`changes[${i}]`);
+      }
+    }
+    return sanitizeReasonPath("changes[0]");
+  }
+
+  if (code === "unsupported_section") {
+    const secMatch = reason.match(/不支持修改的简历模块：([^\s（(]+)/);
+    const badSection = secMatch?.[1]?.trim();
+    const changeIdx = badSection
+      ? Math.max(
+          0,
+          changes.findIndex((item) => String(asRecord(item).section ?? "").trim() === badSection),
+        )
+      : 0;
+    return sanitizeReasonPath(`changes[${changeIdx}].section`);
+  }
+
+  return sanitizeReasonPath("changes");
+}
+
+export interface ToolFailureDiagnosis {
+  reasonCode: ToolReasonCode;
+  reasonPath: string | null;
+  reasonChars: number;
+}
+
+/**
+ * 把工具失败详情归一成 L1 枚举与结构路径（不含原文、不含字段值）。
+ * 覆盖后端校验失败、本地短路分支与工具抛错三种入口。
+ */
+export function classifyToolFailure(input: {
+  toolName: string;
+  result: unknown;
+  isError: boolean;
+  args?: unknown;
+}): ToolFailureDiagnosis {
+  const res = asRecord(input.result);
+  const details = asRecord(res.details);
+  const content = Array.isArray(res.content) ? res.content : [];
+  const firstTextItem = content.find((item) => asRecord(item).type === "text" && typeof asRecord(item).text === "string");
+  const fallbackText = typeof firstTextItem === "object" && firstTextItem ? String(asRecord(firstTextItem).text ?? "") : "";
+  const rawReason = typeof details.reason === "string" && details.reason.trim() ? details.reason.trim() : fallbackText.trim();
+  const reasonChars = rawReason.length;
+
+  const explicitCode = typeof details.reason_code === "string" ? details.reason_code.trim() : "";
+  const explicitPath = sanitizeReasonPath(details.reason_path);
+  if (ALLOWED_REASON_CODES.has(explicitCode as ToolReasonCode)) {
+    return {
+      reasonCode: explicitCode as ToolReasonCode,
+      reasonPath: explicitPath,
+      reasonChars,
+    };
+  }
+
+  let reasonCode: ToolReasonCode = "unknown";
+  const lower = rawReason.toLowerCase();
+  if (
+    rawReason.includes("未提供需要修改的模块内容") ||
+    rawReason.includes("未提供需要修改的内容") ||
+    rawReason.includes("没有需要写入的内容") ||
+    rawReason.includes("没有要保存的内容") ||
+    rawReason.includes("没有可保存的信息")
+  ) {
+    reasonCode = "empty_proposal";
+  } else if (rawReason.includes("没有生成实际内容变化") || rawReason.includes("没有产生实际内容变化")) {
+    reasonCode = "no_effective_change";
+  } else if (rawReason.includes("不支持的字段")) {
+    reasonCode = "unknown_field";
+  } else if (rawReason.includes("不支持修改的简历模块")) {
+    reasonCode = "unsupported_section";
+  } else if (rawReason.includes("非法的修改提案")) {
+    reasonCode = "invalid_proposal";
+  } else if (rawReason.includes("missing_session") || rawReason.includes("缺少会话标识")) {
+    reasonCode = "missing_session";
+  } else if (rawReason.includes("不存在") || rawReason.includes("找不到") || lower.includes("not found")) {
+    reasonCode = "id_not_found";
+  } else if (rawReason.includes("超时") || lower.includes("timeout") || lower.includes("abort")) {
+    reasonCode = "timeout";
+  } else if (
+    rawReason.includes("无法连接") ||
+    lower.includes("econnrefused") ||
+    lower.includes("fetch failed") ||
+    lower.includes("network")
+  ) {
+    reasonCode = "network_error";
+  } else if (rawReason.includes("状态码") || /\bhttp\s*[45]\d\d\b/i.test(rawReason)) {
+    reasonCode = "http_error";
+  } else if (
+    rawReason.includes("类型") ||
+    rawReason.includes("格式") ||
+    lower.includes("invalid_type") ||
+    lower.includes("validation failed") ||
+    lower.includes("expected ")
+  ) {
+    reasonCode = "type_mismatch";
+  } else if (input.isError) {
+    reasonCode = "tool_exception";
+  }
+
+  const inferredPath =
+    explicitPath ??
+    (input.toolName === "update_resume" ? inferUpdateResumePath(input.args, rawReason, reasonCode) : null);
+
+  return { reasonCode, reasonPath: inferredPath, reasonChars };
+}
+
+/** 回合级客观任务状态：不把“没报错”当成功，待用户确认与纯咨询回合保持 null。 */
+export function computeTaskSuccess(input: {
+  outcome: "ok" | "failed";
+  toolResults: Array<{ ok?: boolean }>;
+  hasProposal: boolean;
+}): { taskSuccess: boolean | null; taskSuccessBasis: TaskSuccessBasis } {
+  if (input.outcome === "failed") {
+    return { taskSuccess: false, taskSuccessBasis: "turn_error" };
+  }
+  const total = input.toolResults.length;
+  if (total === 0) {
+    return { taskSuccess: null, taskSuccessBasis: "no_tool_call" };
+  }
+  const failed = input.toolResults.filter((item) => item.ok === false).length;
+  if (failed === total) {
+    return { taskSuccess: false, taskSuccessBasis: "all_tools_failed" };
+  }
+  if (failed > 0 && !input.hasProposal) {
+    return { taskSuccess: false, taskSuccessBasis: "tool_failed" };
+  }
+  if (input.hasProposal) {
+    return { taskSuccess: null, taskSuccessBasis: "awaiting_decision" };
+  }
+  return { taskSuccess: null, taskSuccessBasis: "unknown" };
+}
+
 function sumUsage(usage: ModelUsage[]): { input: number; output: number; cache_read: number } {
   return usage.reduce(
     (acc, entry) => ({
@@ -223,13 +469,16 @@ export function createTurnTrace(meta: TraceMeta, startedAt = Date.now()): TurnTr
     toolCall({ callId, name, args }) {
       push("tool_call", { call_id: callId, name, args_digest: argsDigest(name, args), args_ref: null });
     },
-    toolResult({ callId, name, ok, category, durationMs, reasonChars }) {
+    toolResult({ callId, name, ok, category, durationMs, reasonChars, reasonCode, reasonPath }) {
+      const safePath = sanitizeReasonPath(reasonPath);
       push("tool_result", {
         call_id: callId,
         name,
         ok,
         category: category ?? null,
         reason_chars: reasonChars ?? 0,
+        ...(!ok || reasonCode ? { reason_code: reasonCode ?? "unknown" } : {}),
+        ...(safePath ? { reason_path: safePath } : {}),
         ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
       });
     },
@@ -244,9 +493,14 @@ export function createTurnTrace(meta: TraceMeta, startedAt = Date.now()): TurnTr
       // 同步更新已生成的终态快照。
       if (finished) finished.model = `${provider}/${model}`;
     },
-    end({ outcome, error, timing, usage, replyChars, steps }) {
+    end({ outcome, error, timing, usage, replyChars, steps, taskSuccess, taskSuccessBasis }) {
+      const resolvedTaskSuccess = taskSuccess !== undefined ? taskSuccess : outcome === "failed" ? false : null;
+      const resolvedBasis: TaskSuccessBasis =
+        taskSuccessBasis ?? (outcome === "failed" ? "turn_error" : steps.tool_calls === 0 ? "no_tool_call" : "unknown");
       push("turn_end", {
         outcome,
+        task_success: resolvedTaskSuccess,
+        task_success_basis: resolvedBasis,
         ...(error ? { error: { message: error.slice(0, 400) } } : {}),
         timing: timing ?? null,
         usage: sumUsage(usage ?? []),

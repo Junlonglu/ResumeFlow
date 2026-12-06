@@ -63,6 +63,8 @@ def _message_out(message: AiChatMessage, *, sign_attachments: bool = True) -> Ai
             "tool_trace": message.tool_trace,
             "timing": message.timing,
             "pending_questions": message.pending_questions,
+            "feedback_rating": getattr(message, "feedback_rating", None),
+            "feedback_reason": getattr(message, "feedback_reason", None),
             "action_status": message.action_status or "none",
             "create_time": message.create_time,
         }

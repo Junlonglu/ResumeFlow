@@ -1,7 +1,7 @@
 # Agent 轨迹格式（RSI 前置规划）
 
 > 目的：在还没有 RSI 需求的时候就定好轨迹的落盘格式，避免将来要"重放一个回合"时发现关键字段根本没存。
-> 状态：**P0 已落地（2026-11-13）**，P1/P2 待产品与合规确认。
+> 状态：**P0（2026-11-13）、P1' 与 L1 `feedback` 通道（2026-12-06）已落地**；P1（L2 原文开关与对象存储 TTL）及 P2（`edited_after_apply` 与评测集）待上线攒够样本及合规确认后推进。
 >
 > 本文只定"存什么"；"怎么用这批数据做改进"见 `rsi-plan.md`（2026-11-17）。那份文档核对真实轨迹后，在下面的 P1 之前插入了 P1'（纯格式补齐，见 §5），并纠正了两处对现状的假设：`reason_chars` 一直是 0、`outcome` 从不因工具失败变 `failed`。
 
@@ -178,18 +178,18 @@ P0 落地之前，一次对话回合分散在三处（下面四条缺口里的 2
 
 `/v1/task`（生成/导入简历的一次性任务）暂不采集：它没有工具调用，决策信息量远低于对话回合，等 L2 通道一起做。
 
-### P1'（不需要产品确认，纯格式补齐，建议先做）
+### P1' 与 L1 `feedback` 通道（已落地，2026-12-06）
 
-前两项只改事件字段，不涉及 PII，也不依赖 L2 开关；第三项是导出脚本加参数。三者是后续所有改进动作的前提（见 `rsi-plan.md` §6 R0），所以排在 P1 之前，用字母编号不占 P1 的数字：
+前两项只改事件字段，不涉及 PII，也不依赖 L2 开关；第三项是导出脚本加过滤与分桶；第四项打通 `AiChatMessage`（`turn_id` / `trace_id` / `feedback_rating` / `feedback_reason`）与 `ai_agent_traces` 的 `feedback` 事件追加：
 
-a. `tool_result` 补 `reason_code` + `reason_path`（从 `tools/resume.ts` 已拿到的 `details.reason` 映射，不含原文），见 §3.3。
-b. `turn_end` 补 `task_success` + `task_success_basis`，见 §3.4。
-c. `backend/scripts/export_traces.py` 加 `--bucket skill|task_success`（`outcome` 现在恒为 `ok`，不能当分桶键），能一条命令导出"某技能的全部失败回合"。
+a. `tool_result` 补 `reason_code` + `reason_path`（由 `ai-service/src/trace.ts` 的 `classifyToolFailure()` 从后端 `details.reason` 与本地短路分支归一，不含原文），见 §3.3。
+b. `turn_end` 补 `task_success` + `task_success_basis`（`computeTaskSuccess()`），见 §3.4。
+c. `backend/scripts/export_traces.py` 支持 `--skill`、`--task-success`、`--bucket skill|task_success|reason_code|feedback`，能一条命令导出指定技能的全部失败回合。
+d. 全链路 L1 `feedback` 事件（`append_trace_feedback()`）：`apply` / `reject`（`source=decision`）、重新生成（`source=regenerate`）、以及助手回复点赞/点踩与 4 个无 PII 枚举原因（`source=explicit`，`POST /api/ai/resume-chat/{resume_id}/messages/{message_id}/feedback`）统一追加到对应 `trace_id`（兜底 `turn_id`）轨迹行中；`record_agent_trace` 重试覆盖时保留已有 `feedback` 事件。
 
-### P1（需要产品确认）
+### P1（待产品与合规确认）
 
 5. L2 payload 开关 + 对象存储写入 + TTL 清理任务。
-6. `feedback` 事件：`apply/reject` 接口里按 `turn_id` 找到 `trace_id` 追加一行。
 
 ### P2（有明显样本量之后）
 

@@ -2,7 +2,7 @@
 
 > 依据：*When, Where, and How Experience Becomes Structure: Mechanisms for Recursive Self-Improvement in LLM Agents*（Dai, Ruan, Zhang 等，中科院自动化所 / 美团，综述，42 页；40 项代表性研究、20 个更新闭环的逐项对比）
 > 与 `ai-trajectory.md` 的分工：那份定"存什么"，这份定"怎么用"。
-> 状态：规划稿（2026-11-17），R0 尚未动工。
+> 状态：**R0 与 L1 反馈通道已落地（2026-12-06）**，等待上线攒够真实样本后启动 R1（Replay 集与评估）。
 >
 > 引用的章节号 / 图表号按 2026-11-17 拿到的那版 PDF；综述在 OpenReview 上会改版，编号可能位移。七阶段名称、四组件分类、20 个闭环对比这三件事是稳定内容，不依赖编号。
 
@@ -164,7 +164,7 @@ Evaluate 判断**已发生的执行**，为改动提供证据；Verify 检验**�
 
 | 期 | 内容 | 依赖 | 完成标志 |
 |---|---|---|---|
-| R0 | `details.reason` → `reason_code` 落库；`turn_end` 补 `task_success`；`tool_issue_category` 把空提案改判 `business` | 无 | 新产生的失败能按原因聚类 |
+| R0 | **已落地（2026-12-06）**：`details.reason` → `reason_code`/`reason_path` 落库；`turn_end` 补 `task_success`/`task_success_basis`；`tool_issue_category` 把空提案改判 `business`；打通消息 `trace_id`/`turn_id` 关联与 `decision` / `regenerate` / 显式 👍👎+原因标签的 L1 `feedback` 事件；`export_traces.py` 支持 `--skill` / `--task-success` / `--bucket` | 无 | 新产生的失败能按 `reason_code` 聚类，且纯咨询回合也能通过点踩枚举沉淀负例种子 |
 | R1 | replay 集 + 选择/测试集切分 + 导出脚本按 `task_success` 分桶 | R0 攒够样本 | 能对任一技能跑出一份可复现的分数 |
 | R2 | 首个补丁（错误文案 / 清空语义）+ Verify | R1 | `reason_code` 分布改善、其他技能不退化、步数不涨 |
 | R3 | 退役机制（leave-one-out：去掉某条规则看分数是否下降） | R2 累积 3 轮以上 | 有规则被退役的记录 |

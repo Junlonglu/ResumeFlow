@@ -18,6 +18,7 @@ from app.models.user import User
 from app.schemas.ai_chat import (
     AiChatDecisionRequest,
     AiChatDecisionResponse,
+    AiChatFeedbackRequest,
     AiChatRegenerateRequest,
     AiChatSendRequest,
     AiChatSessionCreateRequest,
@@ -37,6 +38,7 @@ from app.services.ai_chat_service import (
     search_chat_sessions,
     set_chat_session_pinned,
     stream_ai_service_regenerate,
+    submit_chat_feedback,
 )
 from app.services.resume_service import get_resume
 
@@ -216,6 +218,28 @@ def resume_chat_decision(
             revision=int(resume.revision or 0) if resume_data is not None else None,
         ).model_dump()
     )
+
+
+@router.post("/resume-chat/{resume_id}/messages/{message_id}/feedback")
+def resume_chat_feedback(
+    resume_id: int,
+    message_id: int,
+    payload: AiChatFeedbackRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """提交或取消对某条助手回复的点赞/点踩与原因标签（同步写入 L1 轨迹）。"""
+    enforce_rate_limit("ai_chat_feedback", str(current_user.id), limit=60, window_seconds=60, message="操作过于频繁，请稍后再试")
+    resume = _pkg_attr("get_resume", get_resume)(db, current_user.id, resume_id)
+    assistant_message = submit_chat_feedback(
+        db,
+        current_user,
+        resume,
+        message_id,
+        payload.rating,
+        payload.reason,
+    )
+    return success(assistant_message.model_dump())
 
 
 @router.delete("/resume-chat/{resume_id}/messages")

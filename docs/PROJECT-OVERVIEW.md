@@ -72,7 +72,7 @@ vitaflow/
 │   │   ├── core/          # config / security / response / exceptions / database / contracts（跨层上限）/ startup_checks（启动自检）/ resume_schema（简历 JSON 契约）
 │   │   ├── templates/resume/  # 12 套 Jinja2 简历模板
 │   │   └── main.py
-│   ├── alembic/versions/  # 3 个迁移（head 0054_ai_chat_pending_rebase）
+│   ├── alembic/versions/  # 4 个迁移（head 0055_ai_chat_feedback_link）
 │   └── tests/             # 按域分文件，`pytest -q` 跑全量（覆盖也含文档一致性，见 test_doc_consistency.py）
 ├── frontend/              # Vue 3（src/ 为源码，dist/ 为构建产物）
 │   └── src/{views,components,stores,api,router,types,utils}/
@@ -126,7 +126,7 @@ vitaflow/
 - 流式：`POST /ai/generate-resume/stream`（按目标岗位生成整份简历）、`POST /ai/resume-chat/{resume_id}/messages/stream`、`POST /ai/resume-chat/{resume_id}/messages/{message_id}/regenerate/stream`
 - 会话（一份简历多条对话）：`GET /ai/resume-chat/{resume_id}/sessions`（置顶优先 + 含条数与末条预览）、`POST .../sessions`、`PATCH .../sessions/{session_id}`（重命名）、`POST .../sessions/{session_id}/pin`（置顶/取消）、`DELETE .../sessions/{session_id}`
 - 会话搜索（跨简历，命中标题或任意消息内容）：`GET /ai/resume-chat/sessions/search?q=&limit=`，结果带 `resume_title`
-- 变更决策：`POST /ai/resume-chat/{resume_id}/messages/{message_id}/decision`（apply / reject）、`DELETE /ai/resume-chat/{resume_id}/messages?session_id=`
+- 变更决策与反馈：`POST /ai/resume-chat/{resume_id}/messages/{message_id}/decision`（apply / reject）、`POST /ai/resume-chat/{resume_id}/messages/{message_id}/feedback`（点赞/点踩与可选点踩原因枚举，同步写入 L1 轨迹）、`DELETE /ai/resume-chat/{resume_id}/messages?session_id=`
 - 历史：`GET /ai/resume-chat/{resume_id}/messages?session_id=`（省略 session_id 时落在该简历最近一次会话，兼容旧前端）
 - **服务间回调**：ai-service 回调端点共 5 个——`POST /ai/service/tool/update-resume`（唯一的简历写入工具）、`GET /ai/service/tool/info-fragments/search`、`POST /ai/service/tool/info-fragments/propose`、`POST /ai/service/usage`（结算）、`POST /ai/service/trace`（轨迹）。工具白名单见 `docs/ai/resume-agent.md`。
 

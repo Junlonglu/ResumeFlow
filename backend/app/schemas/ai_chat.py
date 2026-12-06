@@ -73,12 +73,24 @@ class AiChatRegenerateRequest(BaseModel):
     session_id: Optional[int] = None
 
 
+CHAT_FEEDBACK_RATINGS = ("up", "down")
+# 点踩原因使用固定无 PII 枚举，可直接落入 L1 轨迹用于 Diagnose 聚类。
+CHAT_FEEDBACK_REASONS = ("hallucination", "off_target", "generic_copy", "tool_error")
+ChatFeedbackRating = Literal["up", "down"]
+ChatFeedbackReason = Literal["hallucination", "off_target", "generic_copy", "tool_error"]
+
+
 class AiChatDecisionRequest(BaseModel):
     action: Literal["apply", "reject"]
     # 审阅模式部分采纳：前端勾选变更后合并到当前简历数据提交；缺省走整包快照
     merged_resume_data: Optional[dict[str, Any]] = None
     # 乐观锁：前端看到的是第几版。缺省不校验（老客户端）。
     expect_revision: Optional[int] = Field(default=None, ge=0)
+
+
+class AiChatFeedbackRequest(BaseModel):
+    rating: Optional[ChatFeedbackRating] = None
+    reason: Optional[ChatFeedbackReason] = None
 
 
 class AiChatMessageOut(BaseModel):
@@ -92,6 +104,8 @@ class AiChatMessageOut(BaseModel):
     tool_trace: Optional[list[dict[str, Any]]] = None
     timing: Optional[dict[str, Any]] = None
     pending_questions: Optional[list[dict[str, Any]]] = None
+    feedback_rating: Optional[str] = None
+    feedback_reason: Optional[str] = None
     action_status: str = "none"
     create_time: datetime
 

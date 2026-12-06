@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { computed, defineComponent, h } from "vue"
 import { flushPromises, mount } from "@vue/test-utils"
 
-import { decideResumeChatChangeApi, sendResumeChatMessageStreamApi } from "@/api/ai"
+import {
+  decideResumeChatChangeApi,
+  sendResumeChatMessageStreamApi,
+  submitResumeChatFeedbackApi,
+} from "@/api/ai"
 import { useResumeChatStream, type ResumeChatStreamOptions } from "@/composables/useResumeChatStream"
 
 vi.mock("@/stores/chat", () => ({
@@ -26,6 +30,7 @@ vi.mock("@/api/ai", async (importOriginal) => {
     getResumeChatMessagesApi: vi.fn(),
     clearResumeChatMessagesApi: vi.fn(),
     decideResumeChatChangeApi: vi.fn(),
+    submitResumeChatFeedbackApi: vi.fn(),
   }
 })
 
@@ -232,5 +237,56 @@ describe("decide · 应用提案前刷盘与参数透传", () => {
     expect(beforeRequest).not.toHaveBeenCalled()
     expect(vi.mocked(decideResumeChatChangeApi).mock.calls[0][2]).toBe("reject")
     expect(vi.mocked(decideResumeChatChangeApi).mock.calls[0][3]).toBeUndefined()
+  })
+})
+
+describe("submitFeedback · 按消息串行排队防并发覆盖", () => {
+  beforeEach(() => {
+    vi.mocked(submitResumeChatFeedbackApi).mockReset()
+  })
+
+  it("点踩后紧接着选原因按序串行提交，旧响应不会覆盖新原因且失败仅回滚到最后确认态", async () => {
+    let resolveFirst!: (value: { id: number; feedback_rating: "down"; feedback_reason: null }) => void
+    const firstPromise = new Promise<{ id: number; feedback_rating: "down"; feedback_reason: null }>((resolve) => {
+      resolveFirst = resolve
+    })
+    let rejectSecond!: (err: Error) => void
+    const secondPromise = new Promise<{ id: number; feedback_rating: "down"; feedback_reason: "generic_copy" }>(
+      (_resolve, reject) => {
+        rejectSecond = reject
+      },
+    )
+
+    vi.mocked(submitResumeChatFeedbackApi)
+      .mockImplementationOnce(() => firstPromise)
+      .mockImplementationOnce(() => secondPromise)
+
+    const { stream } = mountStream(createOptions())
+    stream.messages.value = [{ id: 12, role: "assistant", content: "诊断建议", streaming: false }]
+    const msg = stream.messages.value[0]
+
+    const p1 = stream.submitFeedback(msg, "down", null)
+    const p2 = stream.submitFeedback(msg, "down", "generic_copy")
+
+    // 乐观更新立即显示最新原因，且第 2 个请求在第 1 个完成前不会并发发出
+    expect(msg.feedback_rating).toBe("down")
+    expect(msg.feedback_reason).toBe("generic_copy")
+    await flushPromises()
+    expect(submitResumeChatFeedbackApi).toHaveBeenCalledTimes(1)
+
+    // 第 1 个请求返回 {reason: null} 时，不应把 UI 覆盖回 null
+    resolveFirst({ id: 12, feedback_rating: "down", feedback_reason: null })
+    await p1
+    await flushPromises()
+    expect(msg.feedback_rating).toBe("down")
+    expect(msg.feedback_reason).toBe("generic_copy")
+    expect(submitResumeChatFeedbackApi).toHaveBeenCalledTimes(2)
+
+    // 第 2 个请求失败时，应回滚到第 1 个已确认态 {down, null} 而非最初的 {null, null}
+    rejectSecond(new Error("网络波动"))
+    await p2
+    await flushPromises()
+    expect(msg.feedback_rating).toBe("down")
+    expect(msg.feedback_reason).toBeNull()
   })
 })

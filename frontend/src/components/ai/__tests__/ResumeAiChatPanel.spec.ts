@@ -156,4 +156,41 @@ describe("ResumeAiChatPanel 双通道待确认卡", () => {
     expect(html.indexOf("turn-meta")).toBeLessThan(html.indexOf("thinking"))
     expect(html.indexOf("turn-meta")).toBeLessThan(html.indexOf("tool-steps"))
   })
+
+  it("助手消息支持点赞/点踩，点踩展开可选原因标签并透传 feedback 事件", async () => {
+    const messages: any[] = [
+      { id: 12, role: "assistant", content: "这里有三条诊断建议。", streaming: false },
+    ]
+    const wrapper = mountPanel(messages)
+    await flushPromises()
+
+    const upBtn = wrapper.find('button[aria-label="有帮助"]')
+    const downBtn = wrapper.find('button[aria-label="没帮助"]')
+    expect(upBtn.exists()).toBe(true)
+    expect(downBtn.exists()).toBe(true)
+
+    await upBtn.trigger("click")
+    expect(wrapper.emitted("feedback")?.[0]).toEqual([messages[0], "up", null])
+
+    // 点踩后先发 down，并弹出 4 个可选原因标签
+    await downBtn.trigger("click")
+    expect(wrapper.emitted("feedback")?.[1]).toEqual([messages[0], "down", null])
+
+    // 模拟父级更新 feedback_rating，检查原因标签区渲染与点击提交
+    await wrapper.setProps({
+      messages: [{ ...messages[0], feedback_rating: "down", feedback_reason: null }],
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain("编造/事实有误")
+    expect(wrapper.text()).toContain("内容空泛/套话多")
+
+    const reasonBtn = wrapper.findAll("button").find((button) => button.text() === "内容空泛/套话多")
+    expect(reasonBtn).toBeTruthy()
+    await reasonBtn!.trigger("click")
+    expect(wrapper.emitted("feedback")?.[2]).toEqual([
+      expect.objectContaining({ id: 12 }),
+      "down",
+      "generic_copy",
+    ])
+  })
 })

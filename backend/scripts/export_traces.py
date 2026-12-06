@@ -1,4 +1,4 @@
-"""把 ai_agent_traces 摊平成事件流 JSONL（docs/ai/ai-trajectory.md 的 P0 导出）。
+"""把 ai_agent_traces 摊平成事件流 JSONL（docs/ai/ai-trajectory.md 的 P0 / P1' 导出）。
 
 表里一行是一个回合、events 是一个数组；训练/评估管道要的是一行一个事件。
 这个脚本只做这一件事，不读简历、不读消息表 —— L1 轨迹本身不含 PII。
@@ -6,15 +6,19 @@
 用法（在 backend 目录下）：
     .venv/Scripts/python.exe scripts/export_traces.py --out traces.jsonl
     .venv/Scripts/python.exe scripts/export_traces.py --since 2026-11-01 --limit 1000
+    .venv/Scripts/python.exe scripts/export_traces.py --skill diagnose --task-success false --bucket reason_code
     .venv/Scripts/python.exe scripts/export_traces.py            # 打到 stdout
 """
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+from collections.abc import Iterable, Iterator
 import json
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 # 允许 `python scripts/export_traces.py` 直接跑（把 backend 加进模块路径）。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -32,47 +36,222 @@ def _parse_since(value: str) -> datetime:
         raise SystemExit(f"--since 需要 ISO 日期，例如 2026-11-01 或 2026-11-01T09:00:00（收到 {value!r}）") from exc
 
 
-def main() -> int:
+def _row_skill(row: AiAgentTrace) -> str:
+    versions = row.prompt_versions if isinstance(row.prompt_versions, dict) else {}
+    skill = versions.get("skill")
+    if isinstance(skill, str) and skill.strip():
+        return skill.strip()
+    for event in row.events or []:
+        if isinstance(event, dict) and event.get("type") == "turn_start":
+            skill_obj = event.get("skill")
+            if isinstance(skill_obj, dict) and isinstance(skill_obj.get("id"), str) and skill_obj["id"].strip():
+                return skill_obj["id"].strip()
+    return "none"
+
+
+_EXPLICIT_FEEDBACK_ACTIONS = frozenset({"thumbs_up", "thumbs_down", "feedback_cleared"})
+
+
+def _is_explicit_feedback(ev: dict[str, Any]) -> bool:
+    return ev.get("source") == "explicit" or str(ev.get("action") or "") in _EXPLICIT_FEEDBACK_ACTIONS
+
+
+def _final_explicit_feedback(events: list[dict[str, Any]]) -> tuple[str | None, str | None]:
+    """把同一回合的多次显式赞/踩/选原因/取消操作折叠成最终态，避免重复计数或计入已取消反馈。"""
+    action: str | None = None
+    reason: str | None = None
+    for ev in events:
+        if ev.get("type") != "feedback" or not _is_explicit_feedback(ev):
+            continue
+        ev_action = str(ev.get("action") or "")
+        if ev_action == "thumbs_up":
+            action, reason = "thumbs_up", None
+        elif ev_action == "thumbs_down":
+            ev_reason = ev.get("reason")
+            action = "thumbs_down"
+            reason = str(ev_reason) if isinstance(ev_reason, str) and ev_reason else None
+        elif ev_action == "feedback_cleared":
+            action, reason = None, None
+    return action, reason
+
+
+def _row_task_success(row: AiAgentTrace) -> str:
+    """推导回合任务成败（true / false / unknown），综合决策/重生终态、显式赞踩终态与 turn_end.task_success。"""
+    events = [ev for ev in (row.events or []) if isinstance(ev, dict)]
+    for ev in reversed(events):
+        if ev.get("type") != "feedback" or _is_explicit_feedback(ev):
+            continue
+        action = str(ev.get("action") or "")
+        if action == "applied":
+            return "true"
+        if action in ("rejected", "regenerated"):
+            return "false"
+
+    explicit_action, _ = _final_explicit_feedback(events)
+    if explicit_action == "thumbs_down":
+        return "false"
+
+    turn_end_val: Any = None
+    has_turn_end = False
+    for ev in reversed(events):
+        if ev.get("type") == "turn_end" and "task_success" in ev:
+            has_turn_end = True
+            turn_end_val = ev.get("task_success")
+            break
+    if has_turn_end:
+        if turn_end_val is False:
+            return "false"
+        if turn_end_val is True:
+            return "true"
+        if explicit_action == "thumbs_up":
+            return "true"
+        return "unknown"
+
+    if row.outcome == "failed":
+        return "false"
+    tool_results = [ev for ev in events if ev.get("type") == "tool_result"]
+    if tool_results and all(ev.get("ok") is False for ev in tool_results):
+        return "false"
+    if explicit_action == "thumbs_up":
+        return "true"
+    return "unknown"
+
+
+def _row_bucket_keys(row: AiAgentTrace, bucket: str) -> list[str]:
+    events = [ev for ev in (row.events or []) if isinstance(ev, dict)]
+    if bucket == "skill":
+        return [_row_skill(row)]
+    if bucket == "task_success":
+        return [_row_task_success(row)]
+    if bucket == "reason_code":
+        codes = [
+            str(ev.get("reason_code") or "none")
+            for ev in events
+            if ev.get("type") == "tool_result" and ev.get("ok") is False
+        ]
+        return codes or ["no_tool_failure"]
+    if bucket == "feedback":
+        actions = [
+            f"{ev.get('action')}:{ev.get('reason')}" if ev.get("reason") else str(ev.get("action"))
+            for ev in events
+            if ev.get("type") == "feedback" and ev.get("action") and not _is_explicit_feedback(ev)
+        ]
+        explicit_action, explicit_reason = _final_explicit_feedback(events)
+        if explicit_action:
+            actions.append(f"{explicit_action}:{explicit_reason}" if explicit_reason else explicit_action)
+        return actions or ["none"]
+    return []
+
+
+def iter_filtered_rows(
+    rows: Iterable[AiAgentTrace],
+    *,
+    skill: str | None = None,
+    task_success: str | None = None,
+    bucket: str | None = None,
+    limit: int = 0,
+    counts: Counter[str] | None = None,
+) -> Iterator[AiAgentTrace]:
+    """流式过滤轨迹并在达到 limit 时提前停止，确保分桶计数与导出行严格一致。"""
+    emitted = 0
+    for row in rows:
+        if skill is not None and _row_skill(row) != skill:
+            continue
+        if task_success is not None and _row_task_success(row) != task_success:
+            continue
+        if bucket and counts is not None:
+            for key in _row_bucket_keys(row, bucket):
+                counts[key] += 1
+        yield row
+        emitted += 1
+        if limit > 0 and emitted >= limit:
+            break
+
+
+def filter_and_bucket_rows(
+    rows: Iterable[AiAgentTrace],
+    *,
+    skill: str | None = None,
+    task_success: str | None = None,
+    bucket: str | None = None,
+    limit: int = 0,
+) -> tuple[list[AiAgentTrace], Counter[str]]:
+    counts: Counter[str] = Counter()
+    matched = list(
+        iter_filtered_rows(
+            rows,
+            skill=skill,
+            task_success=task_success,
+            bucket=bucket,
+            limit=limit,
+            counts=counts,
+        )
+    )
+    return matched, counts
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="导出 L1 agent 轨迹为事件流 JSONL")
     parser.add_argument("--since", help="只导出该时间之后创建的轨迹（ISO 日期/时间）")
     parser.add_argument("--limit", type=int, default=0, help="最多导出多少个回合（0 = 不限）")
+    parser.add_argument("--skill", help="按技能 id 过滤（无技能回合传 none）")
+    parser.add_argument(
+        "--task-success",
+        choices=("true", "false", "unknown"),
+        help="按回合级任务成败过滤（综合 feedback 与 turn_end.task_success）",
+    )
+    parser.add_argument(
+        "--bucket",
+        choices=("skill", "task_success", "reason_code", "feedback"),
+        help="按指定维度统计分桶计数并输出到 stderr（不污染 stdout JSONL）",
+    )
     parser.add_argument("--out", help="输出文件；省略则写 stdout")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     since = _parse_since(args.since) if args.since else None
-
-    with SessionLocal() as db:
-        stmt = select(AiAgentTrace).order_by(AiAgentTrace.id)
-        if since is not None:
-            stmt = stmt.where(AiAgentTrace.create_time >= since)
-        if args.limit > 0:
-            stmt = stmt.limit(args.limit)
-        rows = list(db.scalars(stmt))
-
+    bucket_counts: Counter[str] = Counter()
     sink = open(args.out, "w", encoding="utf-8") if args.out else sys.stdout
     turns = 0
     events_written = 0
     try:
-        for row in rows:
-            turns += 1
-            for event in row.events or []:
-                if not isinstance(event, dict):
-                    continue
-                # 早期行可能没在事件里重复 trace_id；导出层补上，消费端只认这一处。
-                event.setdefault("trace_id", row.trace_id)
-                # 回合关联键跟着每一行走，省得消费端再回表 join。
-                event.setdefault("turn_id", row.turn_id)
-                event.setdefault("session_id", row.session_id)
-                event.setdefault("resume_id", row.resume_id)
-                event.setdefault("outcome", row.outcome)
-                sink.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
-                events_written += 1
+        with SessionLocal() as db:
+            stmt = select(AiAgentTrace).order_by(AiAgentTrace.id)
+            if since is not None:
+                stmt = stmt.where(AiAgentTrace.create_time >= since)
+            if args.limit > 0 and args.skill is None and args.task_success is None:
+                stmt = stmt.limit(args.limit)
+            row_stream = db.scalars(stmt).yield_per(500)
+            for row in iter_filtered_rows(
+                row_stream,
+                skill=args.skill,
+                task_success=args.task_success,
+                bucket=args.bucket,
+                limit=args.limit,
+                counts=bucket_counts,
+            ):
+                turns += 1
+                for event in row.events or []:
+                    if not isinstance(event, dict):
+                        continue
+                    item: dict[str, Any] = dict(event)
+                    # 早期行可能没在事件里重复 trace_id；导出层补上，消费端只认这一处。
+                    item.setdefault("trace_id", row.trace_id)
+                    # 回合关联键跟着每一行走，省得消费端再回表 join。
+                    item.setdefault("turn_id", row.turn_id)
+                    item.setdefault("session_id", row.session_id)
+                    item.setdefault("resume_id", row.resume_id)
+                    item.setdefault("outcome", row.outcome)
+                    sink.write(json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n")
+                    events_written += 1
     finally:
         if args.out:
             sink.close()
 
     # 统计只打到 stderr，保证 stdout 是干净的 JSONL（可直接管道给训练脚本）。
     print(f"[export-traces] turns={turns} events={events_written}", file=sys.stderr)
+    if args.bucket:
+        summary = " ".join(f"{k}={v}" for k, v in bucket_counts.most_common())
+        print(f"[export-traces] bucket({args.bucket}): {summary or 'empty'}", file=sys.stderr)
     return 0
 
 

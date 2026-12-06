@@ -162,7 +162,13 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
               text: "没有需要写入的内容。请说明改哪个模块、哪些条目或字段；从信息库导入则传 from_library。",
             },
           ],
-          details: { ok: false },
+          details: {
+            ok: false,
+            category: "business",
+            reason: "未提供需要修改的内容",
+            reason_code: "empty_proposal",
+            reason_path: "changes",
+          },
         };
       }
       if (!Number.isInteger(deps.sessionId) || (deps.sessionId ?? 0) <= 0) {
@@ -174,7 +180,7 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
               text: `这次修改没有提交成功：本轮缺少会话标识。${categoryGuidance("infra")}`,
             },
           ],
-          details: { ok: false, reason: "missing_session", category: "infra" },
+          details: { ok: false, reason: "missing_session", reason_code: "missing_session", category: "infra" },
         };
       }
 
@@ -216,6 +222,7 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
         rawText = await resp.text();
       } catch (err) {
         const detail = fetchFailureDetail(err);
+        const reasonCode = err instanceof Error && err.name === "TimeoutError" ? "timeout" : "network_error";
         return {
           content: [
             {
@@ -223,7 +230,7 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
               text: `这次修改没有提交成功：无法连接校验服务（${detail}）。${categoryGuidance("infra")}`,
             },
           ],
-          details: { ok: false, reason: detail, category: "infra" },
+          details: { ok: false, reason: detail, reason_code: reasonCode, category: "infra" },
         };
       }
 

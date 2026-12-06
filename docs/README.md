@@ -13,6 +13,7 @@
 | 改 AI 对话链路、提示词、技能或工具 | [`ai/resume-agent.md`](./ai/resume-agent.md) → [`ai/ai-call-flows.md`](./ai/ai-call-flows.md) |
 | 排查「AI 改简历为什么没生效 / 待确认变更怎么走」 | [`ai/ai-chat-pending-change.md`](./ai/ai-chat-pending-change.md) |
 | 改简历 JSON 结构、加字段或加模块 | [`data/resume-schema.md`](./data/resume-schema.md) |
+| 搞清 `turn_id`/`trace_id` 等 ID 关系、唯一键防重与用户隔离机制 | [`data/identity-and-isolation.md`](./data/identity-and-isolation.md) |
 | 想知道「为什么当初不用另一种方案」 | [`architecture/pi-agent重构设计.md`](./architecture/pi-agent重构设计.md) 与 `PROJECT-OVERVIEW.md` §14 |
 | 要给 Agent 加轨迹记录 / 做 RSI 前置规划 | [`ai/ai-trajectory.md`](./ai/ai-trajectory.md) |
 | 要拿轨迹做改进、设计评测集 / 判断某个改动值不值得做 | [`ai/rsi-plan.md`](./ai/rsi-plan.md) |
@@ -53,11 +54,12 @@
 | --- | --- |
 | [`design/workbuddy-visual-reference.md`](./design/workbuddy-visual-reference.md) | WorkBuddy 桌面端界面拆解（v2）：四层 token 架构（含 VS Code 基色桥）、窗口层配置、色板与字体、尺度与动效、布局夹紧常量、骨架屏、页面骨架、组件配方、交互逻辑、技术栈，以及在本仓库落地的四步路径与风险。**拆的是外部某个具体构建**，随外部版本失效，本仓库只用到 token 与组件配方那部分 |
 
-### `data/`：数据契约（1 篇）
+### `data/`：数据契约（2 篇）
 
 | 文档 | 内容 |
 | --- | --- |
 | [`data/resume-schema.md`](./data/resume-schema.md) | 简历 JSON 契约、字段表、原子信息（信息库）模型。**字段变更时同步改这里和 `backend/app/core/resume_schema.py`** |
+| [`data/identity-and-isolation.md`](./data/identity-and-isolation.md) | 标识体系与隔离约定：AI 对话各 ID 关系（含 `turn_id` 与 `trace_id` 分工）、唯一键/幂等键契约、四条用户隔离边界与开发纪律 |
 
 ### `learning/`：学习笔记（2 篇，非现状依据）
 

@@ -23,6 +23,7 @@ from app.services.ai_chat.common import (
     SECTION_LABELS,
     _message_out,
 )
+from app.services.ai_task_service import append_trace_feedback
 from app.services.info_fragment_service import apply_proposals
 from app.services.resume_service import (
     VERSION_REASON_AI,
@@ -102,7 +103,12 @@ def _unwrap_resume_data(value: dict[str, Any]) -> dict[str, Any]:
 
 def tool_issue_category(issue: str) -> str:
     """将工具校验失败原因归类为统一错误信封的 category（business / validation）。"""
-    if "没有生成实际内容变化" in issue or "没有产生实际内容变化" in issue:
+    if (
+        "没有生成实际内容变化" in issue
+        or "没有产生实际内容变化" in issue
+        or "未提供需要修改的模块内容" in issue
+        or "未提供需要修改的内容" in issue
+    ):
         return "business"
     return "validation"
 
@@ -709,4 +715,14 @@ def resolve_chat_change(
         raise
 
     db.refresh(message)
+    final_status = message.action_status or ""
+    if final_status in (ACTION_APPLIED, ACTION_REJECTED):
+        append_trace_feedback(
+            db,
+            user_id=user.id,
+            trace_id=getattr(message, "trace_id", None),
+            turn_id=getattr(message, "turn_id", None),
+            source="decision",
+            action=final_status,
+        )
     return _message_out(message), resume_data

@@ -15,7 +15,7 @@ import { createUseSkillTool } from "./tools/skill.js";
 import { createTurnState, type TurnState } from "./tools/state.js";
 import { createWebSearchTool } from "./tools/search.js";
 import { skillTraceEntry, toolQualitySteps, toolStepEnd, toolStepLabel, type ToolQualityStep, type ToolTraceEntry } from "./tools/labels.js";
-import type { TurnTracer } from "./trace.js";
+import { classifyToolFailure, computeTaskSuccess, type TurnTracer } from "./trace.js";
 
 export type ChatRuntime = FauxRuntime | RealRuntime;
 
@@ -103,14 +103,6 @@ function toolStageText(toolName: string): string {
   return "正在改简历";
 }
 
-function payloadLength(value: unknown): number {
-  try {
-    return JSON.stringify(value ?? "").length;
-  } catch {
-    return 0;
-  }
-}
-
 function buildAssistantMessage(text: string, now: number) {
   return {
     id: now,
@@ -153,6 +145,7 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
   const toolState: TurnState = createTurnState();
   const toolTrace: ToolTraceEntry[] = [];
   const toolStarts = new Map<string, number>();
+  const toolArgs = new Map<string, unknown>();
   const turnStart = Date.now();
   let firstTokenAt: number | undefined;
   let toolTotalMs = 0;
@@ -223,6 +216,9 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
     }
     if (toolTrace.length) {
       data.tool_trace = toolTrace;
+    }
+    if (trace) {
+      data.trace_id = trace.traceId;
     }
     emit({ type: "result", data });
   };
@@ -353,11 +349,14 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
       toolStarts.set(event.toolCallId, Date.now());
       // 发送副本：tool_execution_end 会原地改写 entry，避免篡改已发出的 start 事件。
       emit({ type: "tool", data: { ...entry } });
+      toolArgs.set(event.toolCallId, event.args);
       trace?.toolCall({ callId: event.toolCallId, name: event.toolName, args: event.args });
     }
     if (event.type === "tool_execution_end") {
       const startedAt = toolStarts.get(event.toolCallId);
       toolStarts.delete(event.toolCallId);
+      const callArgs = toolArgs.get(event.toolCallId);
+      toolArgs.delete(event.toolCallId);
       if (startedAt !== undefined) toolTotalMs += Date.now() - startedAt;
       const entry = toolTrace.find((item) => item.id === event.toolCallId && item.status === "start");
       const outcome = toolStepEnd(event.toolName, event.result, event.isError);
@@ -380,13 +379,22 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
         entry.duration_ms = settled.duration_ms;
       }
       emit({ type: "tool", data: settled });
+      const diagnosis = outcome.ok
+        ? null
+        : classifyToolFailure({
+            toolName: event.toolName,
+            result: event.result,
+            isError: event.isError,
+            args: callArgs,
+          });
       trace?.toolResult({
         callId: event.toolCallId,
         name: event.toolName,
         ok: outcome.ok,
         category: outcome.category,
         durationMs: settled.duration_ms,
-        reasonChars: event.isError ? payloadLength(event.result) : 0,
+        reasonChars: diagnosis ? diagnosis.reasonChars : 0,
+        ...(diagnosis ? { reasonCode: diagnosis.reasonCode, reasonPath: diagnosis.reasonPath } : {}),
       });
     }
     if (event.type === "agent_settled") {
@@ -462,19 +470,48 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
     session.dispose();
   }
   // 技能加载行借道 tool_trace 展示，但不计入工具调用数与失败率。
-  const toolCallCount = toolTrace.filter((entry) => (entry.kind ?? "tool") === "tool").length;
+  const realToolEntries = toolTrace.filter((entry) => (entry.kind ?? "tool") === "tool");
+  const toolCallCount = realToolEntries.length;
   traceSteps.tool_calls = toolCallCount;
   traceSteps.skills = toolTrace.filter((entry) => entry.kind === "skill").length;
+  const hasProposal = Boolean(toolState.pendingChange?.optimized_resume_data || toolState.pendingFragments?.length);
   const timing = buildTurnTiming();
   const finalUsage = usage.snapshot();
   if (sawError) {
     // 仅在客户端主动断连时保留已产生的真实用量（防止取消免单）；服务端停机掐断不扣用户费。
     const abortedByClient = Boolean(signal?.aborted && signal.reason !== "server_shutdown");
     const reportedUsage = abortedByClient ? finalUsage : [];
-    trace?.end({ outcome: "failed", error: turnError, timing, usage: reportedUsage, replyChars: text.length, steps: traceSteps });
+    const { taskSuccess, taskSuccessBasis } = computeTaskSuccess({
+      outcome: "failed",
+      toolResults: realToolEntries,
+      hasProposal,
+    });
+    trace?.end({
+      outcome: "failed",
+      error: turnError,
+      timing,
+      usage: reportedUsage,
+      replyChars: text.length,
+      steps: traceSteps,
+      taskSuccess,
+      taskSuccessBasis,
+    });
     return { usage: reportedUsage, failed: true, error: turnError, toolCalls: toolCallCount, toolQuality: toolQualitySteps(toolTrace), timing };
   }
-  trace?.end({ outcome: "ok", timing, usage: finalUsage, replyChars: text.length, steps: traceSteps });
+  const { taskSuccess, taskSuccessBasis } = computeTaskSuccess({
+    outcome: "ok",
+    toolResults: realToolEntries,
+    hasProposal,
+  });
+  trace?.end({
+    outcome: "ok",
+    timing,
+    usage: finalUsage,
+    replyChars: text.length,
+    steps: traceSteps,
+    taskSuccess,
+    taskSuccessBasis,
+  });
   return { usage: finalUsage, failed: false, toolCalls: toolCallCount, toolQuality: toolQualitySteps(toolTrace), timing };
 }
 

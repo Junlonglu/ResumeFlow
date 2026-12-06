@@ -18,8 +18,13 @@ from app.core.resume_schema import schema_compact
 from app.models.ai_chat import AiChatMessage, AiChatSession
 from app.models.resume import Resume
 from app.models.user import User
-from app.schemas.ai_chat import AiChatMessageOut
+from app.schemas.ai_chat import (
+    CHAT_FEEDBACK_RATINGS,
+    CHAT_FEEDBACK_REASONS,
+    AiChatMessageOut,
+)
 from app.services.ai.token_usage import estimate_tokens
+from app.services.ai_task_service import append_trace_feedback
 from app.services.ai_chat.changes import (
     _claim_pending_message,
     effective_pending_snapshot,
@@ -169,6 +174,8 @@ def _save_assistant_message(
     reverted: bool = False,
     base_revision: int | None = None,
     base_resume_data: dict[str, Any] | None = None,
+    turn_id: int | None = None,
+    trace_id: str | None = None,
 ) -> AiChatMessageOut:
     reply = strip_thinking_text(localize_ai_text(reply or "")).strip()
     fresh_resume = db.get(Resume, resume.id) if hasattr(db, "get") else None
@@ -275,6 +282,8 @@ def _save_assistant_message(
         tool_trace=tool_trace or None,
         timing=timing or None,
         pending_questions=pending_questions or None,
+        turn_id=turn_id,
+        trace_id=(trace_id.strip()[:64] if isinstance(trace_id, str) and trace_id.strip() else None),
         action_status=ACTION_PENDING if has_proposal else ACTION_NONE,
     )
     session.update_time = datetime.now()
@@ -576,6 +585,11 @@ async def _stream_ai_service_reply(
                     else None
                 )
                 extra_save_kwargs: dict[str, Any] = {}
+                raw_trace_id = data.get("trace_id")
+                if isinstance(raw_trace_id, str) and raw_trace_id.strip():
+                    extra_save_kwargs["trace_id"] = raw_trace_id.strip()[:64]
+                if isinstance(turn_id, int):
+                    extra_save_kwargs["turn_id"] = turn_id
                 if isinstance(pending, dict):
                     if pending.get("reset_pending"):
                         extra_save_kwargs["reset_pending"] = True
@@ -851,6 +865,36 @@ async def _regenerate_turn(
         flag_modified(user_message, "attachments")
         db.add(user_message)
 
+    next_message = db.scalar(
+        select(AiChatMessage)
+        .where(
+            AiChatMessage.session_id == user_message.session_id,
+            AiChatMessage.user_id == user.id,
+            AiChatMessage.resume_id == resume.id,
+            AiChatMessage.id > user_message.id,
+        )
+        .order_by(AiChatMessage.id.asc())
+        .limit(1)
+    )
+    # 仅当紧邻 user_message 的下一条确实是本回合助手回复时才标记 regenerated，
+    # 避免本条原本无回复时跨过后续用户消息误标其他回合。
+    next_turn_id = getattr(next_message, "turn_id", None) if next_message is not None else None
+    replaced_assistant = (
+        next_message
+        if (
+            next_message is not None
+            and next_message.role == "assistant"
+            and (next_turn_id is None or int(next_turn_id) == int(user_message.id))
+        )
+        else None
+    )
+    replaced_trace_id = getattr(replaced_assistant, "trace_id", None) if replaced_assistant is not None else None
+    replaced_turn_id = (
+        getattr(replaced_assistant, "turn_id", None) or getattr(user_message, "id", None)
+        if replaced_assistant is not None
+        else None
+    )
+
     deleted_had_pending = bool(
         db.scalar(
             select(AiChatMessage.id)
@@ -902,6 +946,15 @@ async def _regenerate_turn(
     db.add(session)
     db.commit()
     db.refresh(user_message)
+    if replaced_assistant is not None:
+        append_trace_feedback(
+            db,
+            user_id=user.id,
+            trace_id=replaced_trace_id,
+            turn_id=replaced_turn_id,
+            source="regenerate",
+            action="regenerated",
+        )
 
     yield {"type": "start", "data": {"user_message_id": user_message.id}}
     async for event in _stream_ai_service_reply(
@@ -917,6 +970,54 @@ async def _regenerate_turn(
         restored_message_id=restored_message_id,
     ):
         yield event
+
+
+def submit_chat_feedback(
+    db: Session,
+    user: User,
+    resume: Resume,
+    message_id: int,
+    rating: str | None,
+    reason: str | None = None,
+) -> AiChatMessageOut:
+    """记录用户对单条助手回复的点赞/点踩与结构化原因，并同步追写 L1 轨迹 feedback 事件。"""
+    message = db.get(AiChatMessage, message_id)
+    if (
+        not message
+        or message.user_id != user.id
+        or message.resume_id != resume.id
+        or message.role != "assistant"
+    ):
+        raise AppException("对话消息不存在", 404)
+
+    normalized_rating = rating if rating in CHAT_FEEDBACK_RATINGS else None
+    normalized_reason = (
+        reason if normalized_rating == "down" and reason in CHAT_FEEDBACK_REASONS else None
+    )
+    message.feedback_rating = normalized_rating
+    message.feedback_reason = normalized_reason
+    message.update_time = datetime.now()
+    db.add(message)
+    db.commit()
+    db.refresh(message)
+
+    if normalized_rating == "up":
+        action = "thumbs_up"
+    elif normalized_rating == "down":
+        action = "thumbs_down"
+    else:
+        action = "feedback_cleared"
+
+    append_trace_feedback(
+        db,
+        user_id=user.id,
+        trace_id=getattr(message, "trace_id", None),
+        turn_id=getattr(message, "turn_id", None),
+        source="explicit",
+        action=action,
+        reason=normalized_reason,
+    )
+    return _message_out(message)
 
 
 

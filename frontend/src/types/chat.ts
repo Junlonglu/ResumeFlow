@@ -1,4 +1,4 @@
-import type { AiChatAttachment, PendingQuestion, ToolStep } from "@/api/ai"
+import type { AiChatAttachment, ChatFeedbackRating, ChatFeedbackReason, PendingQuestion, ToolStep } from "@/api/ai"
 
 /**
  * 一次消息最多附带的图片数。
@@ -45,6 +45,9 @@ export type ChatMessage = {
   attachments?: AiChatAttachment[]
   tool_trace?: ToolStep[]
   pending_questions?: PendingQuestion[]
+  /** 用户对这条助手回复的显式评价（up / down）及可选点踩原因枚举。 */
+  feedback_rating?: ChatFeedbackRating | null
+  feedback_reason?: ChatFeedbackReason | null
   /** 回合耗时分解（后端落库）：total_ms / first_token_ms / tool_ms … */
   timing?: Record<string, number | null>
   /** 本回合开始时间戳，仅流式期间用于本地计时。 */
