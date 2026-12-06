@@ -191,6 +191,7 @@ async function postAiStream<T = any>(path: string, data: any, callbacks: StreamC
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      Accept: "text/event-stream",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify(data),
@@ -224,16 +225,27 @@ async function postAiStream<T = any>(path: string, data: any, callbacks: StreamC
   const reader = response.body.getReader()
   const decoder = new TextDecoder("utf-8")
   let buffer = ""
+  let eventName = ""
+  let dataLines: string[] = []
   let finalResult: T | null = null
 
-  const handleLine = (line: string) => {
-    if (!line.trim()) return false
+  const dispatchEvent = () => {
+    if (!dataLines.length) {
+      eventName = ""
+      return false
+    }
+    const raw = dataLines.join("\n")
+    const currentEvent = eventName
+    dataLines = []
+    eventName = ""
     let event: any
     try {
-      event = JSON.parse(line)
+      event = JSON.parse(raw)
     } catch {
       throw new Error("AI 响应流解析中断，请重试")
     }
+    if (!event || typeof event !== "object" || Array.isArray(event)) return false
+    if (!event.type && currentEvent) event.type = currentEvent
     if (event.type === "start") callbacks.onStart?.()
     if (event.type === "delta") callbacks.onDelta?.(String(event.text || ""))
     if (event.type === "phase") callbacks.onPhase?.(String(event.phase || ""), String(event.text || ""))
@@ -252,6 +264,20 @@ async function postAiStream<T = any>(path: string, data: any, callbacks: StreamC
     return false
   }
 
+  const handleLine = (rawLine: string) => {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine
+    if (line === "") return dispatchEvent()
+    if (line.startsWith(":")) return false
+    const colonIdx = line.indexOf(":")
+    if (colonIdx === -1) return false
+    const field = line.slice(0, colonIdx)
+    let value = line.slice(colonIdx + 1)
+    if (value.startsWith(" ")) value = value.slice(1)
+    if (field === "data") dataLines.push(value)
+    else if (field === "event") eventName = value
+    return false
+  }
+
   try {
     while (true) {
       const { value, done } = await reader.read()
@@ -266,7 +292,10 @@ async function postAiStream<T = any>(path: string, data: any, callbacks: StreamC
       }
     }
     buffer += decoder.decode()
-    if (buffer.trim() && handleLine(buffer)) {
+    if (buffer.length > 0 && handleLine(buffer)) {
+      return finalResult as T
+    }
+    if (dispatchEvent()) {
       return finalResult as T
     }
     if (!finalResult) throw new Error("AI 未返回有效结果")

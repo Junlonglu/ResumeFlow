@@ -1,6 +1,6 @@
 # ResumeFlow AI 服务
 
-承载 pi-agent 运行时的 Node.js 旁路服务。FastAPI 通过 HTTP/NDJSON 调用它，并保留认证、数据库、校验与计费（架构总览见 `docs/PROJECT-OVERVIEW.md` §7）。
+承载 pi-agent 运行时的 Node.js 旁路服务。FastAPI 通过 HTTP/SSE 调用它，并保留认证、数据库、校验与计费（架构总览见 `docs/PROJECT-OVERVIEW.md` §7）。
 
 ## 核心能力与契约
 
@@ -8,8 +8,8 @@
 - 端点：
   - `GET /health`：进程存活检查（公开，不暴露运行模式）
   - `GET /v1/contracts`：超时与请求体上限自述，供后端启动自检核对
-  - `POST /v1/chat`：多轮对话，返回 NDJSON 事件流（`start` / `phase` / `delta` / `thinking` / `tool` / `result` / `error`）
-  - `POST /v1/task`：一次性结构化任务（`generate_resume` / `import_resume` / `chat_summary`），返回 NDJSON 事件流并在 `result` 附带 token 用量
+  - `POST /v1/chat`：多轮对话，返回 SSE 事件流（`start` / `phase` / `delta` / `thinking` / `tool` / `result` / `error`）
+  - `POST /v1/task`：一次性结构化任务（`generate_resume` / `import_resume` / `chat_summary`），返回 SSE 事件流并在 `result` 附带 token 用量
   - `/v1/catalog/*` 与 `/v1/byok/remote-models`：模型目录 CRUD、探活、models.dev 补全、查余额/套餐用量、路由组与 BYOK 远端模型拉取
 - 服务间鉴权：静态令牌（`Authorization: Bearer <token>` 或 `x-ai-service-token`），回调 FastAPI 时附带回合票据（`x-turn-ticket`）。
 - 工具白名单（5 个常驻 + 1 个可选，禁用 `read`/`bash`/`edit`/`write`）：`update_resume`、`ask_user`、`search_library`、`save_library`、`use_skill`，配置 `SEARCH_PROVIDER` + `SEARCH_API_KEY` 后额外注册 `web_search`。

@@ -1012,7 +1012,7 @@ async function sendInitialPrompt() {
                   :insufficient-points-message="insufficientPointsMessage"
                   :decision-loading-id="chatDecisionLoadingId"
                   :jd-message-id="jdOptimizedMessageId"
-                  :active="mainMode === 'ai' && sidePanel === 'chat'"
+                  :active="(!isMobile || mobileTab === 'ai') && mainMode === 'ai' && sidePanel === 'chat'"
                   :supports-multimodal="supportsChatImages"
                   @send="handleSendChatMessage"
                   @cancel="stopChatTurn"

@@ -8,7 +8,7 @@
 >
 > - **工具不是四个，是一个**：§4 的 `get_resume_context` / `update_basics_field` / `update_section` / `propose_change` 在实现中收敛成唯一的 `update_resume`（按条目 id 合并，`changes[]` + `from_library[]`），`basics` 只是一个普通模块。原因与代价见 `PROJECT-OVERVIEW.md` §7.6，现行契约见 [`../ai/resume-agent.md`](../ai/resume-agent.md)。
 > - **快捷指令不是四个，是六个技能**：§5 的 `/润色` `/翻译` `/优化` `/生成` 变成 `/诊断` `/JD匹配` `/重写经历` `/润色` `/翻译` `/开场白`，正文按需注入而不是 PromptTemplate 展开。
-> - **传输是 NDJSON，不是 SSE**：§6 写的「Node 侧 SSE → FastAPI 纯代理转发」落地为 `Content-Type: application/x-ndjson` 逐行事件。
+> - **传输已演进为双向 SSE（POST + Bearer + `text/event-stream`）**：最初实现为 `application/x-ndjson`，现已统一为标准 SSE 事件流（含保活心跳），FastAPI 负责解析、落库/计费与下游转发。
 > - **§2 末尾的「删除范围」已执行完毕**：`services/ai/` 下只剩 `token_usage.py`，被删文件在仓库里不存在，**所以本文已不能当回滚依据**——要回滚得回到删除前的提交。
 >
 > 结论层面（sidecar 边界、请求级会话、Python 侧校验、MySQL 事实源）仍然成立，这些已并入 `PROJECT-OVERVIEW.md` §7 与 §14。

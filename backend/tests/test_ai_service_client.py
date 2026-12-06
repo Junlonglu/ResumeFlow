@@ -11,13 +11,19 @@ from app.core.config import settings
 from app.services.ai_service_client import ai_service_chat_events
 
 
-def _ndjson_response(lines: list[str]) -> httpx.Response:
-    body = "".join(line if line.endswith("\n") else line + "\n" for line in lines)
-    return httpx.Response(200, content=body.encode("utf-8"), headers={"content-type": "application/x-ndjson"})
+def _sse_response(events: list[str]) -> httpx.Response:
+    frames: list[str] = []
+    for raw in events:
+        parsed = json.loads(raw)
+        event_type = parsed.get("type")
+        prefix = f"event: {event_type}\n" if isinstance(event_type, str) and event_type else ""
+        frames.append(f"{prefix}data: {raw}\n\n")
+    body = "".join(frames)
+    return httpx.Response(200, content=body.encode("utf-8"), headers={"content-type": "text/event-stream; charset=utf-8"})
 
 
 class AiServiceClientTest(unittest.TestCase):
-    """Verify the FastAPI -> AI service proxy relays NDJSON events faithfully."""
+    """Verify the FastAPI -> AI service proxy relays SSE events faithfully."""
 
     def setUp(self) -> None:
         self._token = settings.ai_service_token
@@ -57,13 +63,14 @@ class AiServiceClientTest(unittest.TestCase):
 
         return asyncio.run(run())
 
-    def test_relays_ndjson_events_and_forwards_auth_and_body(self) -> None:
+    def test_relays_sse_events_and_forwards_auth_and_body(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             self.assertEqual(request.url.path, "/v1/chat")
             self.assertEqual(request.headers["authorization"], "Bearer test-secret")
+            self.assertEqual(request.headers["accept"], "text/event-stream")
             payload = json.loads(request.content)
             self.assertEqual(payload["message"], "这份简历怎么样？")
-            return _ndjson_response(
+            return _sse_response(
                 [
                     '{"type":"start","data":{}}',
                     '{"type":"phase","phase":"replying","text":"正在组织回复"}',
@@ -78,12 +85,93 @@ class AiServiceClientTest(unittest.TestCase):
         self.assertEqual(events[2]["text"], "我已收到你的提问")
         self.assertEqual(events[3]["data"]["assistant_message"]["content"], "我已收到你的提问")
 
+    def test_parses_sse_comments_multiline_data_crlf_and_eof_frame(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raw = (
+                ": keepalive\r\n\r\n"
+                "event: delta\r\n"
+                'data: {"text":\r\n'
+                'data: "第一段"}\r\n\r\n'
+                ": heartbeat\n\n"
+                'data: {"type":"result","data":{"ok":true}}'
+            )
+            return httpx.Response(200, content=raw.encode("utf-8"), headers={"content-type": "text/event-stream"})
+
+        events = self._collect(httpx.MockTransport(handler), "测试 SSE 边界")
+        self.assertEqual(
+            events,
+            [
+                {"type": "delta", "text": "第一段"},
+                {"type": "result", "data": {"ok": True}},
+            ],
+        )
+
+    def test_preserves_unicode_line_separators_and_split_crlf_chunks(self) -> None:
+        class _ChunkedStream(httpx.AsyncByteStream):
+            def __init__(self, chunks: list[bytes]) -> None:
+                self._chunks = chunks
+
+            async def __aiter__(self):
+                for chunk in self._chunks:
+                    yield chunk
+
+        payload = json.dumps({"type": "delta", "text": "甲\u2028乙\u2029丙\x85丁"}, ensure_ascii=False)
+        chunks = [
+            b"\xef\xbb\xbfevent: delta\r",
+            f"\ndata: {payload}\r\n\r".encode("utf-8"),
+            b'\ndata: {"type":"result","data":{"ok":true}}\n\n',
+        ]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=_ChunkedStream(chunks), headers={"content-type": "text/event-stream"})
+
+        events = self._collect(httpx.MockTransport(handler), "测试 Unicode 行分隔符")
+        self.assertEqual(
+            events,
+            [
+                {"type": "delta", "text": "甲\u2028乙\u2029丙\x85丁"},
+                {"type": "result", "data": {"ok": True}},
+            ],
+        )
+
+    def test_wall_clock_timeout_fires_even_when_upstream_sends_keepalive(self) -> None:
+        from app.services.ai_service_client import ai_service_task_events
+
+        class _KeepaliveOnlyStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                while True:
+                    yield b": keepalive\n\n"
+                    await asyncio.sleep(0.015)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                stream=_KeepaliveOnlyStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        async def run() -> list[dict]:
+            return [
+                e
+                async for e in ai_service_task_events(
+                    "generate_resume",
+                    {},
+                    transport=httpx.MockTransport(handler),
+                    read_timeout_seconds=0.06,
+                )
+            ]
+
+        events = asyncio.run(run())
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["type"], "error")
+        self.assertIn("超时", events[0]["message"])
+
     def test_forwards_context_in_payload(self) -> None:
         captured: dict = {}
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured["payload"] = json.loads(request.content)
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         context = {
             "resume": {"id": 7, "title": "后端工程师简历", "target_position": "后端工程师"},
@@ -101,7 +189,7 @@ class AiServiceClientTest(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured["payload"] = json.loads(request.content)
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         attachments = [
             {
@@ -131,7 +219,7 @@ class AiServiceClientTest(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured["payload"] = json.loads(request.content)
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         # 前端把别人的 object_name 塞进请求体：这条附件必须被丢弃，
         # 绝不能读存储再喂给模型。
@@ -154,7 +242,7 @@ class AiServiceClientTest(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured["payload"] = json.loads(request.content)
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         attachments = [
             {"url": "http://x/1.png", "object_name": "ai-chat/1.png", "content_type": "image/png"},
@@ -169,7 +257,7 @@ class AiServiceClientTest(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured["payload"] = json.loads(request.content)
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         self._collect(httpx.MockTransport(handler), "这份简历怎么样？")
         self.assertNotIn("images", captured["payload"], "text-only requests never carry images")
@@ -179,7 +267,7 @@ class AiServiceClientTest(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured["payload"] = json.loads(request.content)
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         attachments = [
             # non-image content_type → dropped
@@ -203,7 +291,7 @@ class AiServiceClientTest(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured["payload"] = json.loads(request.content)
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         self._collect(
             httpx.MockTransport(handler),
@@ -219,7 +307,7 @@ class AiServiceClientTest(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured["payload"] = json.loads(request.content)
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         self._collect(httpx.MockTransport(handler), "这份简历怎么样？")
         self.assertNotIn("model", captured["payload"], "unmapped config → no model key (faux default)")
@@ -229,7 +317,7 @@ class AiServiceClientTest(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured["payload"] = json.loads(request.content)
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         override = {"provider": "byok-7", "model": "my-model", "base_url": "https://api.example.com/v1", "api_key": "sk-secret"}
         skills = [{"name": "量化成果", "description": "", "instructions": "每条经历补一个数字"}]
@@ -250,7 +338,7 @@ class AiServiceClientTest(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured["payload"] = json.loads(request.content)
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         self._collect(httpx.MockTransport(handler), "这份简历怎么样？", model_override=None, skills=[])
         self.assertNotIn("model_override", captured["payload"])

@@ -131,8 +131,18 @@ describe("ResumeEditor Agent 默认导航与紧凑同步", () => {
     expect(wrapper.find("[data-compact-bottom-nav]").exists()).toBe(true)
     expect(wrapper.find("[data-chat-panel]").attributes("data-active")).toBe("true")
 
-    // 用户手动切到「编辑」后再切到「预览」
+    // 从 Agent 直接切到「预览」时，聊天面板应立即失活，切回 Agent 才会重新触发自动滚底
     const navButtons = wrapper.findAll("[data-compact-bottom-nav] button")
+    await navButtons[2].trigger("click")
+    await flushPromises()
+    expect(wrapper.find("[data-chat-panel]").attributes("data-active")).toBe("false")
+
+    // 侧栏触发 openAgent：立即从预览切回 Agent
+    useWorkspaceBridge().openAgent()
+    await flushPromises()
+    expect(wrapper.find("[data-chat-panel]").attributes("data-active")).toBe("true")
+
+    // 再从「编辑」切到「预览」，依然能经 openAgent 切回 Agent
     await navButtons[0].trigger("click")
     await flushPromises()
     expect(wrapper.find("[data-chat-panel]").attributes("data-active")).toBe("false")
@@ -141,7 +151,6 @@ describe("ResumeEditor Agent 默认导航与紧凑同步", () => {
     await flushPromises()
     expect(wrapper.find("[data-chat-panel]").attributes("data-active")).toBe("false")
 
-    // 侧栏触发 openAgent：立即从预览切回 Agent
     useWorkspaceBridge().openAgent()
     await flushPromises()
     expect(wrapper.find("[data-chat-panel]").attributes("data-active")).toBe("true")

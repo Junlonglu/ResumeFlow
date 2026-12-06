@@ -8,7 +8,7 @@
 
 ```
 前端 ResumeEditor (sendChatMessage)
-  │  fetch + ReadableStream 读 NDJSON（ai.ts postAiStream）
+  │  fetch + ReadableStream 读 SSE（ai.ts postAiStream）
   ▼
 backend /api/ai/resume-chat/{id}/messages/stream (ai.py resume_chat_send_stream)
   │  ① 会话/用户消息落库（先落库，AI 挂了消息也不丢）
@@ -55,18 +55,18 @@ backend resolve_chat_change（ai_chat_service.py）
 （简历全文 JSON + 字段清单一行的模块表 + history + pending 摘要）。**简历正文进 prompt**，
 因此模型改简历前不需要再读一遍；`get_resume_context` 已从工具白名单移除。
 
-## 3. NDJSON 流与 emit
+## 3. SSE 流与 emit
 
-- NDJSON = 每行一个 JSON 事件，`Content-Type: application/x-ndjson`，普通 HTTP POST 响应
-- 事件类型：`start / delta / phase / result / error`
+- SSE = `Content-Type: text/event-stream; charset=utf-8`，普通 HTTP POST + Bearer 鉴权响应，每条事件以 `event: <type>\ndata: <json>\n\n` 输出（含定时 `: keepalive\n\n` 心跳）
+- 事件类型：`start / delta / phase / thinking / tool / result / error`
 - `emit`（agent.ts）是注入的输出回调：`(event) => sendEvent(res, event)`（server.ts，
-  即 `res.write(JSON.stringify(event) + "\n")`）
+  即写 `event: ...\ndata: ...\n\n`）
 - 设计动机：runChat 与 HTTP 解耦（可测、可复用于 /v1/chat 与 /v1/task）
 
 ```
-pi-agent 事件 → session.subscribe 回调 ──▶ emit ──▶ sendEvent ──▶ NDJSON 行
+pi-agent 事件 → session.subscribe 回调 ──▶ emit ──▶ sendEvent ──▶ SSE 帧
                                                     │
-backend 逐行读（ai_service_client.py ai_service_chat_events）── 逐行 yield ──▶ 前端
+backend 逐帧解析（ai_service_client.py ai_service_chat_events）── 逐帧转发 SSE ──▶ 前端
 ```
 
 ## 4. 数据库写入时刻（backend 独占，ai-service 全程无库）

@@ -34,16 +34,19 @@ def _extract_error(raw: bytes) -> str:
         return text
 
 
-def _http_timeout(read_timeout_seconds: float | None = None) -> httpx.Timeout:
-    # 读超时必须大于 Node 回合总时长（见 core.contracts），否则代理会先于 Node 错误事件断流。
-    read_seconds = (
+def _read_timeout_seconds(read_timeout_seconds: float | None = None) -> float:
+    return (
         float(read_timeout_seconds)
         if read_timeout_seconds is not None and read_timeout_seconds > 0
         else settings.ai_proxy_read_timeout_ms / 1000
     )
+
+
+def _http_timeout(read_timeout_seconds: float | None = None) -> httpx.Timeout:
+    # 读超时必须大于 Node 回合总时长（见 core.contracts），否则代理会先于 Node 错误事件断流。
     return httpx.Timeout(
         connect=5,
-        read=read_seconds,
+        read=_read_timeout_seconds(read_timeout_seconds),
         write=10,
         pool=5,
     )
@@ -75,6 +78,108 @@ async def _attachment_image_blocks(
     return blocks
 
 
+def _split_sse_lines(buf: str, *, eof: bool = False) -> tuple[list[str], str]:
+    """严格按 WHATWG SSE 规范切分 \\r\\n / \\n / \\r，避免把 U+2028/U+2029/U+0085 误当换行拆裂 JSON 帧。"""
+    lines: list[str] = []
+    i = 0
+    n = len(buf)
+    start = 0
+    while i < n:
+        ch = buf[i]
+        if ch == "\n":
+            lines.append(buf[start:i])
+            i += 1
+            start = i
+        elif ch == "\r":
+            if i + 1 < n:
+                lines.append(buf[start:i])
+                i += 2 if buf[i + 1] == "\n" else 1
+                start = i
+            elif eof:
+                lines.append(buf[start:i])
+                i += 1
+                start = i
+            else:
+                # 末尾孤立的 \r 可能与下一个 chunk 开头的 \n 组成 \r\n，留到下一批处理。
+                break
+        else:
+            i += 1
+    rest = buf[start:]
+    if eof and rest:
+        lines.append(rest)
+        rest = ""
+    return lines, rest
+
+
+async def _iter_sse_events(resp: httpx.Response) -> AsyncIterator[dict[str, Any]]:
+    """按 WHATWG SSE 规范解析事件流，自动忽略注释心跳行并兼容多行 data 与 EOF 尾帧。"""
+    event_name: str | None = None
+    data_lines: list[str] = []
+
+    def _flush() -> dict[str, Any] | None:
+        nonlocal event_name, data_lines
+        if not data_lines:
+            event_name = None
+            return None
+        raw = "\n".join(data_lines)
+        current_event = event_name
+        data_lines = []
+        event_name = None
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            logger.warning("忽略无法解析的 SSE 帧（event=%s, len=%d）：%s", current_event, len(raw), exc)
+            return None
+        if isinstance(parsed, dict):
+            if "type" not in parsed and current_event:
+                parsed["type"] = current_event
+            return parsed
+        return None
+
+    def _consume_line(line: str) -> dict[str, Any] | None:
+        nonlocal event_name
+        if line == "":
+            return _flush()
+        if line.startswith(":"):
+            return None
+        field, sep, value = line.partition(":")
+        if not sep:
+            return None
+        if value.startswith(" "):
+            value = value[1:]
+        if field == "data":
+            data_lines.append(value)
+        elif field == "event":
+            event_name = value
+        return None
+
+    buf = ""
+    first_chunk = True
+    async for chunk in resp.aiter_text():
+        if not chunk:
+            continue
+        if first_chunk:
+            first_chunk = False
+            if chunk.startswith("\ufeff"):
+                chunk = chunk[1:]
+        buf += chunk
+        lines, buf = _split_sse_lines(buf, eof=False)
+        for line in lines:
+            event = _consume_line(line)
+            if event is not None:
+                yield event
+
+    tail_lines, _ = _split_sse_lines(buf, eof=True)
+    for line in tail_lines:
+        event = _consume_line(line)
+        if event is not None:
+            yield event
+
+    tail = _flush()
+    if tail is not None:
+        yield tail
+
+
 async def ai_service_chat_events(
     message: str,
     system_prompt: str | None = None,
@@ -92,7 +197,7 @@ async def ai_service_chat_events(
     session_id: int | None = None,
     trigger: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
-    """流式代理 /v1/chat 的 NDJSON 事件。"""
+    """流式代理 /v1/chat 的 SSE 事件。"""
     if not settings.ai_service_token:
         yield {"type": "error", "message": "AI 服务令牌未配置，无法调用 AI 服务"}
         return
@@ -126,29 +231,31 @@ async def ai_service_chat_events(
         payload["trigger"] = trigger
 
     url = f"{settings.ai_service_url.rstrip('/')}/v1/chat"
-    headers = {"Authorization": f"Bearer {settings.ai_service_token}"}
+    headers = {
+        "Authorization": f"Bearer {settings.ai_service_token}",
+        "Accept": "text/event-stream",
+    }
 
-    client = httpx.AsyncClient(transport=transport, timeout=_http_timeout())
+    read_seconds = _read_timeout_seconds()
+    client = httpx.AsyncClient(transport=transport, timeout=_http_timeout(read_seconds))
     try:
-        async with client.stream("POST", url, json=payload, headers=headers) as resp:
-            if resp.status_code != 200:
-                raw = await resp.aread()
-                detail = _extract_error(raw)
-                yield {
-                    "type": "error",
-                    "message": detail or f"AI 服务返回异常状态码 {resp.status_code}",
-                }
-                return
-            async for line in resp.aiter_lines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(event, dict):
+        # 墙钟上限兜底：上游 SSE 心跳会持续刷新 httpx 单次 read 计时器，需用总超时守住代理契约。
+        async with asyncio.timeout(read_seconds):
+            async with client.stream("POST", url, json=payload, headers=headers) as resp:
+                if resp.status_code != 200:
+                    raw = await resp.aread()
+                    detail = _extract_error(raw)
+                    yield {
+                        "type": "error",
+                        "message": detail or f"AI 服务返回异常状态码 {resp.status_code}",
+                    }
+                    return
+                async for event in _iter_sse_events(resp):
                     yield event
+    except TimeoutError as exc:
+        logger.warning("AI 服务对话流总时长超时（>%ss）：%s", read_seconds, exc)
+        detail = f"AI 服务响应超时（>{read_seconds:g}s）" if settings.debug_enabled else "AI 响应超时，请稍后重试"
+        yield {"type": "error", "message": detail}
     except httpx.HTTPError as exc:
         logger.warning("AI 服务对话流连接失败：%s", exc)
         detail = f"AI 服务连接失败：{exc}" if settings.debug_enabled else "AI 服务暂时不可用，请稍后重试"
@@ -185,29 +292,30 @@ async def ai_service_task_events(
         payload["images"] = images
 
     url = f"{settings.ai_service_url.rstrip('/')}/v1/task"
-    headers = {"Authorization": f"Bearer {settings.ai_service_token}"}
+    headers = {
+        "Authorization": f"Bearer {settings.ai_service_token}",
+        "Accept": "text/event-stream",
+    }
 
-    client = httpx.AsyncClient(transport=transport, timeout=_http_timeout(read_timeout_seconds))
+    read_seconds = _read_timeout_seconds(read_timeout_seconds)
+    client = httpx.AsyncClient(transport=transport, timeout=_http_timeout(read_seconds))
     try:
-        async with client.stream("POST", url, json=payload, headers=headers) as resp:
-            if resp.status_code != 200:
-                raw = await resp.aread()
-                detail = _extract_error(raw)
-                yield {
-                    "type": "error",
-                    "message": detail or f"AI 服务返回异常状态码 {resp.status_code}",
-                }
-                return
-            async for line in resp.aiter_lines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(event, dict):
+        async with asyncio.timeout(read_seconds):
+            async with client.stream("POST", url, json=payload, headers=headers) as resp:
+                if resp.status_code != 200:
+                    raw = await resp.aread()
+                    detail = _extract_error(raw)
+                    yield {
+                        "type": "error",
+                        "message": detail or f"AI 服务返回异常状态码 {resp.status_code}",
+                    }
+                    return
+                async for event in _iter_sse_events(resp):
                     yield event
+    except TimeoutError as exc:
+        logger.warning("AI 服务任务流总时长超时（>%ss）：%s", read_seconds, exc)
+        detail = f"AI 服务响应超时（>{read_seconds:g}s）" if settings.debug_enabled else "AI 响应超时，请稍后重试"
+        yield {"type": "error", "message": detail}
     except httpx.HTTPError as exc:
         logger.warning("AI 服务任务流连接失败：%s", exc)
         detail = f"AI 服务连接失败：{exc}" if settings.debug_enabled else "AI 服务暂时不可用，请稍后重试"

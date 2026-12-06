@@ -590,20 +590,26 @@ def test_send_feedback_email_audits_email_only_after_smtp_succeeds():
         db.close()
 
 
-def test_ndjson_stream_error_redacts_unexpected_exception_in_non_debug():
+def test_sse_stream_error_redacts_unexpected_exception_in_non_debug():
     """P1-8 回归：非调试模式下流式异常不泄露底层错误字符串，AppException 透传业务提示。"""
     import json
     from unittest.mock import patch
-    from app.api.ai import _format_ndjson_stream_error
+    from app.api.ai import _format_sse_stream_error
     from app.core.config import settings
     from app.core.exceptions import AppException
 
-    app_line = json.loads(_format_ndjson_stream_error(AppException("余额不足", 402), context="test"))
+    def parse_sse_error(frame: str) -> dict:
+        assert frame.startswith("event: error\ndata: ")
+        assert frame.endswith("\n\n")
+        data_line = frame.splitlines()[1]
+        return json.loads(data_line[len("data: "):])
+
+    app_line = parse_sse_error(_format_sse_stream_error(AppException("余额不足", 402), context="test"))
     assert app_line == {"type": "error", "message": "余额不足", "code": 402}
 
     with patch.object(type(settings), "debug_enabled", property(lambda _self: False)):
-        prod_line = json.loads(
-            _format_ndjson_stream_error(
+        prod_line = parse_sse_error(
+            _format_sse_stream_error(
                 RuntimeError("mysql://root:secret@host/db failed"),
                 context="test",
                 fallback_message="AI 对话处理失败，请稍后重试",
@@ -613,11 +619,41 @@ def test_ndjson_stream_error_redacts_unexpected_exception_in_non_debug():
         assert "secret" not in prod_line["message"]
 
     with patch.object(type(settings), "debug_enabled", property(lambda _self: True)):
-        dev_line = json.loads(
-            _format_ndjson_stream_error(
+        dev_line = parse_sse_error(
+            _format_sse_stream_error(
                 RuntimeError("upstream timeout"),
                 context="test",
                 fallback_message="AI 对话处理失败，请稍后重试",
             )
         )
         assert "upstream timeout" in dev_line["message"]
+
+
+def test_sse_format_sanitizes_event_type_and_keepalive_relays_downstream():
+    """回归：SSE 编码拒绝含换行符的 event 类型、转义 Unicode 行分隔符，且下游保活不中断上游流。"""
+    import asyncio
+    from app.api.ai.common import SSE_KEEPALIVE_FRAME, _format_sse_event, _with_sse_keepalive
+
+    injected = _format_sse_event({"type": "delta\ndata: fake", "text": "a\u2028b\u2029c"})
+    assert not injected.startswith("event:")
+    assert injected.startswith("data: ")
+    assert "\u2028" not in injected and "\u2029" not in injected
+    assert "\\u2028" in injected and "\\u2029" in injected
+
+    closed = False
+
+    async def slow_upstream():
+        nonlocal closed
+        try:
+            await asyncio.sleep(0.05)
+            yield _format_sse_event({"type": "result", "data": {"ok": True}})
+        finally:
+            closed = True
+
+    async def collect():
+        return [frame async for frame in _with_sse_keepalive(slow_upstream(), interval_seconds=0.015)]
+
+    frames = asyncio.run(collect())
+    assert closed is True
+    assert SSE_KEEPALIVE_FRAME in frames
+    assert frames[-1].startswith("event: result\ndata: ")

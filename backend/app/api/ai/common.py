@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
+from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi.responses import StreamingResponse
@@ -29,10 +31,69 @@ async def _close_async_iter(events: Any) -> None:
         await aclose()
 
 
-def _ndjson_stream_response(iterator) -> StreamingResponse:
+SSE_KEEPALIVE_INTERVAL_SECONDS = 15.0
+SSE_KEEPALIVE_FRAME = ": keepalive\n\n"
+
+
+def _format_sse_event(event: dict[str, Any]) -> str:
+    """将业务事件编码为标准 SSE 帧（event + data + 空行），保留 JSON 内的 type 字段。"""
+    payload = (
+        json.dumps(event, ensure_ascii=False)
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+    event_type = event.get("type")
+    if isinstance(event_type, str) and event_type and "\r" not in event_type and "\n" not in event_type:
+        return f"event: {event_type}\ndata: {payload}\n\n"
+    return f"data: {payload}\n\n"
+
+
+async def _with_sse_keepalive(
+    frames: AsyncIterator[str],
+    *,
+    interval_seconds: float | None = None,
+) -> AsyncIterator[str]:
+    """上游静默期间定期向客户端补发 SSE 注释心跳，避免代理/网关空闲断流，且不取消上游读取。"""
+    interval = SSE_KEEPALIVE_INTERVAL_SECONDS if interval_seconds is None else interval_seconds
+    if interval <= 0:
+        try:
+            async for frame in frames:
+                yield frame
+        finally:
+            await _close_async_iter(frames)
+        return
+
+    pending: asyncio.Task[str] | None = None
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.create_task(frames.__anext__())
+            done, _ = await asyncio.wait({pending}, timeout=interval)
+            if not done:
+                yield SSE_KEEPALIVE_FRAME
+                continue
+            task = pending
+            pending = None
+            try:
+                frame = task.result()
+            except StopAsyncIteration:
+                break
+            yield frame
+    finally:
+        if pending is not None:
+            if not pending.done():
+                pending.cancel()
+            try:
+                await pending
+            except (asyncio.CancelledError, StopAsyncIteration, Exception):
+                pass
+        await _close_async_iter(frames)
+
+
+def _sse_stream_response(iterator) -> StreamingResponse:
     return StreamingResponse(
-        iterator,
-        media_type="application/x-ndjson",
+        _with_sse_keepalive(iterator),
+        media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",
@@ -40,25 +101,25 @@ def _ndjson_stream_response(iterator) -> StreamingResponse:
     )
 
 
-def _format_ndjson_stream_error(
+def _format_sse_stream_error(
     exc: Exception,
     *,
     context: str,
     fallback_message: str = "AI 处理失败，请稍后重试",
 ) -> str:
-    """将流式生成器内抛出的异常编码为 NDJSON error 行；非调试模式不回显底层异常细节。"""
+    """将流式生成器内抛出的异常编码为 SSE error 帧；非调试模式不回显底层异常细节。"""
     if isinstance(exc, AppException):
-        return json.dumps({"type": "error", "message": exc.message, "code": exc.code}, ensure_ascii=False) + "\n"
+        return _format_sse_event({"type": "error", "message": exc.message, "code": exc.code})
     logger.exception("AI 流式响应失败（%s）", context)
     if _pkg_attr("settings", settings).debug_enabled:
         detail = str(exc).strip()
         if detail:
             prefix = fallback_message.removesuffix("，请稍后重试")
-            return json.dumps({"type": "error", "message": f"{prefix}：{detail}"}, ensure_ascii=False) + "\n"
-    return json.dumps({"type": "error", "message": fallback_message}, ensure_ascii=False) + "\n"
+            return _format_sse_event({"type": "error", "message": f"{prefix}：{detail}"})
+    return _format_sse_event({"type": "error", "message": fallback_message})
 
 
-def _relay_ndjson_events(
+def _relay_sse_events(
     events,
     *,
     context: str,
@@ -67,13 +128,13 @@ def _relay_ndjson_events(
     async def iterator():
         try:
             async for event in events:
-                yield json.dumps(event, ensure_ascii=False) + "\n"
+                yield _format_sse_event(event)
         except Exception as exc:  # defensive: never let a relay failure surface as a raw 500
-            yield _format_ndjson_stream_error(exc, context=context, fallback_message=fallback_message)
+            yield _format_sse_stream_error(exc, context=context, fallback_message=fallback_message)
         finally:
             await _close_async_iter(events)
 
-    return _ndjson_stream_response(iterator())
+    return _sse_stream_response(iterator())
 
 
 def _ai_service_stream_response(
@@ -89,7 +150,7 @@ def _ai_service_stream_response(
     events = stream_ai_service_chat(
         user_id, resume_id, content, attachments, model_config_id, session_id, user_model_id
     )
-    return _relay_ndjson_events(
+    return _relay_sse_events(
         events,
         context=f"chat:user={user_id}:resume={resume_id}",
         fallback_message="AI 对话处理失败，请稍后重试",

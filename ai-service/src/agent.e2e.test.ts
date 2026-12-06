@@ -24,14 +24,14 @@ function successResponse(data: unknown): Response {
   });
 }
 
-/** Run one agent turn and collect its NDJSON events and outcome. */
+/** Run one agent turn and collect its SSE events and outcome. */
 async function collectWithOutcome(input: AgentInput) {
   const events: ChatStreamEvent[] = [];
   const outcome = await runChat(input, (event) => events.push(event));
   return { events, outcome };
 }
 
-/** Run one agent turn and collect its NDJSON events. */
+/** Run one agent turn and collect its SSE events. */
 async function collect(input: AgentInput): Promise<ChatStreamEvent[]> {
   const { events } = await collectWithOutcome(input);
   return events;

@@ -29,7 +29,7 @@ _Avoid_: AI 助手功能、聊天功能
 _Avoid_: 快捷方式、按钮功能
 
 **AI 服务（AI Service）**:
-承载 pi-agent 运行时的 Node.js 旁路服务（`ai-service/`）。FastAPI 通过 HTTP/NDJSON 调用它；认证、数据库、计费仍归 FastAPI。
+承载 pi-agent 运行时的 Node.js 旁路服务（`ai-service/`）。FastAPI 通过 HTTP/SSE 调用它；认证、数据库、计费仍归 FastAPI。
 _Avoid_: AI 模块、Agent 服务
 
 **待确认变更（Pending Change）**:

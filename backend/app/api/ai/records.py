@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -12,9 +11,10 @@ from sqlalchemy.orm import Session
 
 from app.api.ai.common import (
     _close_async_iter,
-    _format_ndjson_stream_error,
-    _ndjson_stream_response,
+    _format_sse_event,
+    _format_sse_stream_error,
     _pkg_attr,
+    _sse_stream_response,
     page_data,
 )
 from app.core.database import SessionLocal, get_db
@@ -83,7 +83,7 @@ def _ai_service_task_stream_response(
         if task is None:
             await _close_async_iter(events)
             db.close()
-            yield json.dumps({"type": "error", "message": "AI 任务不存在或已被删除"}, ensure_ascii=False) + "\n"
+            yield _format_sse_event({"type": "error", "message": "AI 任务不存在或已被删除"})
             return
         # 释放连接池连接：避免 60-300s 生成流期间长期占用数据库连接。
         db.rollback()
@@ -99,7 +99,7 @@ def _ai_service_task_stream_response(
                         message = "AI 返回的生成结果缺少 resume_data"
                         finish_fn(db, task, "failed", error_message=message)
                         finished = True
-                        yield json.dumps({"type": "error", "message": message}, ensure_ascii=False) + "\n"
+                        yield _format_sse_event({"type": "error", "message": message})
                         return
                     result_data["resume_data"] = normalize_fn(result_data["resume_data"], normalize_context or {})
                     token_usage = build_token_usage(
@@ -117,22 +117,21 @@ def _ai_service_task_stream_response(
                     )
                     db.refresh(task)
                     finished = True
-                    yield json.dumps(
-                        {"type": "result", "data": {**result_data, "usage": ai_task_usage_payload(task)}},
-                        ensure_ascii=False,
-                    ) + "\n"
+                    yield _format_sse_event(
+                        {"type": "result", "data": {**result_data, "usage": ai_task_usage_payload(task)}}
+                    )
                 elif event_type == "error":
                     finish_fn(db, task, "failed", error_message=str(event.get("message") or "AI 调用失败"))
                     finished = True
-                    yield json.dumps(event, ensure_ascii=False) + "\n"
+                    yield _format_sse_event(event)
                 else:
-                    yield json.dumps(event, ensure_ascii=False) + "\n"
+                    yield _format_sse_event(event)
         except Exception as exc:  # defensive: never let a relay failure surface as a raw 500
             if not finished:
                 err_msg = exc.message if isinstance(exc, AppException) else (str(exc) or "AI 调用失败")
                 finish_fn(db, task, "failed", error_message=err_msg[:4000])
                 finished = True
-            yield _format_ndjson_stream_error(
+            yield _format_sse_stream_error(
                 exc,
                 context=f"task:{task_type}:{task_id}",
                 fallback_message="AI 处理失败，请稍后重试",
@@ -150,7 +149,7 @@ def _ai_service_task_stream_response(
                 finally:
                     db.close()
 
-    return _ndjson_stream_response(iterator())
+    return _sse_stream_response(iterator())
 
 
 @router.get("/capability")

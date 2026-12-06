@@ -25,6 +25,81 @@ function textResponse(status: number, body: string, contentType = "text/html") {
   } as unknown as Response
 }
 
+function sseResponse(chunks: string[]) {
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk))
+      }
+      controller.close()
+    },
+  })
+  return new Response(stream, {
+    status: 200,
+    headers: { "content-type": "text/event-stream; charset=utf-8" },
+  })
+}
+
+describe("postAiStream SSE streaming", () => {
+  beforeEach(() => {
+    localStorage.clear()
+    vi.mocked(showGlobalToast).mockClear()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("parses chunked SSE frames, ignores keepalive comments, and sends Bearer + Accept headers", async () => {
+    localStorage.setItem("vitaflow_token", "jwt-token-123")
+    const fetchMock = vi.fn().mockResolvedValue(
+      sseResponse([
+        ": keepalive\n\n",
+        'event: start\ndata: {"type":"start","data":{}}\n\n',
+        'event: phase\ndata: {"type":"phase","phase":"replying","text":"正在组织',
+        '回复"}\n\n',
+        'event: delta\r\ndata: {"text":"你好"}\r\n\r\n',
+        'event: result\ndata: ["ignored-array"]\n\n',
+        'event: result\ndata: {"type":"result","data":{"ok":true}}',
+      ]),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    const seen: string[] = []
+    const result = await generateResumeStreamApi(
+      { target_position: "后端工程师" },
+      {
+        onStart: () => seen.push("start"),
+        onPhase: (phase, text) => seen.push(`phase:${phase}:${text}`),
+        onDelta: (text) => seen.push(`delta:${text}`),
+        onResult: () => seen.push("result"),
+      },
+    )
+
+    expect(result).toEqual({ ok: true })
+    expect(seen).toEqual(["start", "phase:replying:正在组织回复", "delta:你好", "result"])
+
+    const [, init] = fetchMock.mock.calls[0]
+    expect(init.method).toBe("POST")
+    expect(init.headers.Authorization).toBe("Bearer jwt-token-123")
+    expect(init.headers.Accept).toBe("text/event-stream")
+  })
+
+  it("surfaces SSE error events with code", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        sseResponse(['event: error\ndata: {"type":"error","message":"余额不足","code":402}\n\n']),
+      ),
+    )
+
+    const error = await generateResumeStreamApi({}).catch((err) => err)
+    expect(error.message).toBe("余额不足")
+    expect(error.status).toBe(402)
+  })
+})
+
 describe("postAiStream error handling", () => {
   beforeEach(() => {
     localStorage.clear()

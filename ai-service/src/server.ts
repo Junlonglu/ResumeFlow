@@ -11,7 +11,7 @@ import type { ImageContent } from "@earendil-works/pi-ai/compat";
 import { modelEffortOf, readCatalog } from "./catalog.js";
 import { runChat, runTask, type ChatRuntime } from "./agent.js";
 import { reportUsage } from "./billing.js";
-import { runHandler, sendEvent } from "./httpErrors.js";
+import { runHandler, sendEvent, sendKeepalive } from "./httpErrors.js";
 import { loadConfig } from "./config.js";
 import { createFauxRuntime } from "./faux.js";
 import { appendSkillsToPrompt, buildContextPrompt, DEFAULT_SYSTEM_PROMPT, parseSkills, type AiServiceContext } from "./prompt.js";
@@ -169,19 +169,35 @@ async function resolveTurnModel(
   };
 }
 
-function beginNdjsonStream(res: express.Response): AbortController {
+const SSE_KEEPALIVE_MS = 15_000;
+
+function beginSseStream(res: express.Response): { controller: AbortController; stopHeartbeat: () => void } {
   res.status(200);
-  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders();
 
   const controller = new AbortController();
+  let heartbeatTimer: NodeJS.Timeout | undefined;
+  const stopHeartbeat = () => {
+    if (heartbeatTimer !== undefined) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = undefined;
+    }
+  };
+  // 推理/慢工具期间长时间无事件输出时，定期发 SSE 注释行保活，避免代理或读超时误断。
+  heartbeatTimer = setInterval(() => {
+    if (!sendKeepalive(res)) stopHeartbeat();
+  }, SSE_KEEPALIVE_MS);
+  heartbeatTimer.unref();
+
   // Node 22 在 res.end() 正常结束后也会触发 close，仅未写完时视为客户端断开。
   res.on("close", () => {
+    stopHeartbeat();
     if (!res.writableFinished) controller.abort();
   });
-  return controller;
+  return { controller, stopHeartbeat };
 }
 
 async function platformThinkingLevel(modelRef: string): Promise<ThinkingLevelSetting | undefined> {
@@ -232,6 +248,7 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
   if (!resolvedModel) return;
   const { modelRef, requestedRef, byokActive, releaseByokLease } = resolvedModel;
   let { thinkingLevel } = resolvedModel;
+  let stopHeartbeat = () => {};
   try {
   if (!byokActive && !thinkingLevel && turnRuntime.kind === "real" && modelRef) {
     thinkingLevel = await platformThinkingLevel(modelRef);
@@ -297,7 +314,9 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
     input: { chars: userMessage.length, attachments: images?.length ?? 0 },
   });
 
-  const controller = beginNdjsonStream(res);
+  const stream = beginSseStream(res);
+  const { controller } = stream;
+  stopHeartbeat = stream.stopHeartbeat;
 
   const outcome = await runChat(
     {
@@ -319,6 +338,7 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
     controller.signal,
   );
   const clientAborted = controller.signal.aborted;
+  stopHeartbeat();
   res.end();
   if (requestedRef && modelRef) {
     if (outcome.failed) noteRoutingFailure(modelRef);
@@ -373,6 +393,7 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
     }
   }
   } finally {
+    stopHeartbeat();
     releaseByokLease();
   }
 }
@@ -400,6 +421,7 @@ async function handleTask(req: express.Request, res: express.Response): Promise<
   const resolvedModel = await resolveTurnModel(turnRuntime, req, res);
   if (!resolvedModel) return;
   const { modelRef: taskModelRef, requestedRef: requestedTaskRef, releaseByokLease } = resolvedModel;
+  let stopHeartbeat = () => {};
   try {
     const images = parseImages(req.body?.images);
     const { systemPrompt, message } = buildTaskPrompts(task, {
@@ -407,7 +429,9 @@ async function handleTask(req: express.Request, res: express.Response): Promise<
       has_images: Boolean(images?.length),
     });
 
-    const controller = beginNdjsonStream(res);
+    const stream = beginSseStream(res);
+    const { controller } = stream;
+    stopHeartbeat = stream.stopHeartbeat;
 
     let taskSawError = false;
     await runTask(
@@ -422,8 +446,10 @@ async function handleTask(req: express.Request, res: express.Response): Promise<
       if (taskSawError) noteRoutingFailure(taskModelRef);
       else noteRoutingSuccess(undefined, taskModelRef);
     }
+    stopHeartbeat();
     res.end();
   } finally {
+    stopHeartbeat();
     releaseByokLease();
   }
 }

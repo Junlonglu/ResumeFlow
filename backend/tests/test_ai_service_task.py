@@ -1,5 +1,5 @@
 """Tests for the one-shot task proxy (ticket 09): generate/import requests are
-forwarded to the Node AI service's /v1/task and their NDJSON stream is relayed;
+forwarded to the Node AI service's /v1/task and their SSE stream is relayed;
 ``ai_service_task_result`` aggregates the stream into (result, usage) and turns
 error events into AppException so callers can settle the AiTask as failed.
 """
@@ -14,9 +14,21 @@ from app.core.exceptions import AppException
 from app.services.ai_service_client import ai_service_task_events, ai_service_task_result
 
 
-def _ndjson_response(lines: list[str]) -> httpx.Response:
-    body = "".join(line if line.endswith("\n") else line + "\n" for line in lines)
-    return httpx.Response(200, content=body.encode("utf-8"), headers={"content-type": "application/x-ndjson"})
+def _sse_response(events: list[str]) -> httpx.Response:
+    frames: list[str] = []
+    for raw in events:
+        parsed = json.loads(raw)
+        event_type = parsed.get("type")
+        prefix = f"event: {event_type}\n" if isinstance(event_type, str) and event_type else ""
+        frames.append(f"{prefix}data: {raw}\n\n")
+    body = "".join(frames)
+    return httpx.Response(200, content=body.encode("utf-8"), headers={"content-type": "text/event-stream; charset=utf-8"})
+
+
+def _parse_sse_chunk(chunk: str | bytes) -> dict:
+    text = chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+    data_lines = [line[len("data:"):].lstrip(" ") for line in text.splitlines() if line.startswith("data:")]
+    return json.loads("\n".join(data_lines))
 
 
 def _collect_events(transport: httpx.AsyncBaseTransport, task_type: str, payload: dict) -> list[dict]:
@@ -44,7 +56,7 @@ class AiServiceTaskEventsTest(unittest.TestCase):
             captured["path"] = request.url.path
             captured["auth"] = request.headers["authorization"]
             captured["payload"] = json.loads(request.content)
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         payload = {"target_position": "后端工程师", "personal_info": {"name": "张三"}}
 
@@ -70,7 +82,7 @@ class AiServiceTaskEventsTest(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured["payload"] = json.loads(request.content)
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         _collect_events(httpx.MockTransport(handler), "import_resume", {"resume_text": "张三 后端"})
         self.assertNotIn("model", captured["payload"])
@@ -103,7 +115,7 @@ class AiServiceTaskResultTest(unittest.TestCase):
 
     def test_returns_result_and_usage_from_result_event(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
-            return _ndjson_response(
+            return _sse_response(
                 [
                     '{"type":"start","data":{}}',
                     '{"type":"delta","text":"{\\"resume_data\\""}',
@@ -121,7 +133,7 @@ class AiServiceTaskResultTest(unittest.TestCase):
 
     def test_error_event_raises_app_exception(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
-            return _ndjson_response(['{"type":"error","message":"AI 返回的内容无法解析为合法 JSON，请重试"}'])
+            return _sse_response(['{"type":"error","message":"AI 返回的内容无法解析为合法 JSON，请重试"}'])
 
         async def run():
             return await ai_service_task_result("generate_resume", {}, transport=httpx.MockTransport(handler))
@@ -132,7 +144,7 @@ class AiServiceTaskResultTest(unittest.TestCase):
 
     def test_missing_result_raises_app_exception(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
-            return _ndjson_response(['{"type":"start","data":{}}'])
+            return _sse_response(['{"type":"start","data":{}}'])
 
         async def run():
             return await ai_service_task_result("generate_resume", {}, transport=httpx.MockTransport(handler))
@@ -174,12 +186,11 @@ class AiServiceTaskStreamResponseTest(unittest.TestCase):
                 response = _ai_service_task_stream_response(
                     task.id, "generate_resume", {}, normalize_context={}, db_factory=lambda: db
                 )
+                self.assertEqual(response.media_type, "text/event-stream")
                 return [chunk async for chunk in response.body_iterator]
 
-        import json as _json
-
         chunks = asyncio.run(_collect())
-        return [_json.loads(chunk) for chunk in chunks], finished
+        return [_parse_sse_chunk(chunk) for chunk in chunks], finished
 
     def test_success_settles_task_and_attaches_usage(self) -> None:
         events = [

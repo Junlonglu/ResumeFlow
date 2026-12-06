@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-import json
-
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.api.ai.common import (
     _ai_service_stream_response,
-    _ndjson_stream_response,
+    _format_sse_event,
     _pkg_attr,
-    _relay_ndjson_events,
+    _relay_sse_events,
+    _sse_stream_response,
 )
 from app.core.database import get_db
 from app.core.response import success
@@ -144,9 +143,9 @@ def resume_chat_send_stream(
     content = (payload.content or "").strip()
     if not content:
         async def empty_message():
-            yield json.dumps({"type": "error", "message": "请输入要咨询的问题"}, ensure_ascii=False) + "\n"
+            yield _format_sse_event({"type": "error", "message": "请输入要咨询的问题"})
 
-        return _ndjson_stream_response(empty_message())
+        return _sse_stream_response(empty_message())
     attachments = [item.model_dump() for item in payload.attachments]
     return _ai_service_stream_response(
         current_user.id,
@@ -180,7 +179,7 @@ def resume_chat_regenerate_stream(
         session_id=payload.session_id if payload else None,
         user_model_id=payload.user_model_id if payload else None,
     )
-    return _relay_ndjson_events(
+    return _relay_sse_events(
         events,
         context=f"regenerate:user={current_user.id}:resume={resume.id}:message={message_id}",
         fallback_message="AI 对话处理失败，请稍后重试",

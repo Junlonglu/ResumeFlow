@@ -320,7 +320,7 @@ ADMIN_EMAILS=admin@example.com
 - `/api/user-ai`：用户自带模型（BYOK）、自定义技能与安全审计
 - `/api/templates`、`/api/resume-starters`：模板列表与行业起手式
 - `/api/shares`：公开分享页读取（无需登录）
-- `/api/ai`：AI 对话（NDJSON 流式）、会话管理、能力查询、任务记录与 Flow Points
+- `/api/ai`：AI 对话（SSE 流式）、会话管理、能力查询、任务记录与 Flow Points
 - `/api/files`：头像、公告图片、AI 对话图片和文件代理
 - `/api/announcements`：站内公告
 - `/api/feedback`：用户反馈

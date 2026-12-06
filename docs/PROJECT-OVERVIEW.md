@@ -37,7 +37,7 @@ ResumeFlow（中文名「简历流」）是一个面向求职者的**智能简�
 ```
 浏览器 (Vue SPA)
    │  ① /api/*  → axios，统一 {code,message,data}
-   │  ② /api/ai/**/stream → fetch + ReadableStream 读 NDJSON
+   │  ② /api/ai/**/stream → fetch + ReadableStream 读 SSE
    ▼
 FastAPI :8000  ──── 唯一事实源、唯一鉴权点、唯一计费点
    │  ③ POST /v1/chat、/v1/task      （Bearer AI_SERVICE_TOKEN）
@@ -161,7 +161,7 @@ vitaflow/
 
 | 服务 | 作用 |
 |---|---|
-| `ai_service_client.py` | 到 ai-service 的 HTTP 客户端：`/v1/chat` 与 `/v1/task`，解析 NDJSON 流并转成 SSE/回调；统一注入 `AI_SERVICE_TOKEN` |
+| `ai_service_client.py` | 到 ai-service 的 HTTP 客户端：`/v1/chat` 与 `/v1/task`，解析 SSE 流并转发事件；统一注入 `AI_SERVICE_TOKEN` |
 | `ai_chat_service.py` / `ai_chat/` | AI 对话编排与子包：主模块管流式回合与上下文编排，`ai_chat/` 子包按 `common`、`sessions`、`changes`、`compaction` 拆分会话管理、工具校验、增量合并、变更决策与同步滚动摘要压缩 |
 | `ai_task_service.py` | 一次性任务（生成简历、导入解析、摘要压缩）的调用与结果落库 |
 | `ai_config_service.py` | `ai_model_configs` 业务策略 CRUD，与 ai-service 模型目录做 `model_ref` 关联 |
@@ -274,8 +274,8 @@ pi-agent 是 TypeScript SDK，无法在 Python 进程内运行；把整个后端
 |---|---|
 | `GET /health` | 健康检查 |
 | `GET /v1/contracts` | 参数契约（超时 / 体积上限 / provider），backend 启动自检核对 |
-| `POST /v1/chat` | 对话回合，返回 **NDJSON 流** |
-| `POST /v1/task` | 一次性任务，返回单次结果 JSON |
+| `POST /v1/chat` | 对话回合，返回 **SSE 流** |
+| `POST /v1/task` | 一次性任务，返回 **SSE 流**（含 `result` 与 `usage`） |
 | `GET /v1/catalog`、`/v1/catalog/env-keys` | 读模型目录与环境 Key 是否存在 |
 | `POST/PUT/DELETE /v1/catalog/providers[/:key][/models[/:modelId]]` | 模型目录 CRUD，写后 `rebuildRuntime()` 热生效 |
 
@@ -287,7 +287,7 @@ pi-agent 是 TypeScript SDK，无法在 Python 进程内运行；把整个后端
 
 ```
 createAgentSession({ cwd, sessionManager: SessionManager.inMemory(cwd), resourceLoader, tools, systemPromptOverride })
-  → 订阅事件并桥接成 NDJSON
+  → 订阅事件并桥接成 SSE
   → 结束后 finally: unsubscribe() → abort(若未完成) → dispose()
 ```
 
@@ -300,7 +300,7 @@ createAgentSession({ cwd, sessionManager: SessionManager.inMemory(cwd), resource
   - `pending_change`：是否存在待确认变更及其摘要
 - 长对话压缩：发消息前同步检查未压缩历史是否超过 Token 阈值（默认 12,000 tokens，小窗口模型动态收紧）或条数护栏（`context_messages + 12`）；触发时先推 `phase: "正在整理对话记忆"`，调 `/v1/task` 的 `chat_summary`（20s 总墙钟超时保护，正序分批保留最新 ~4,000 tokens 原文，BYOK 自动沿用自带模型）将老消息增量合并进 `ai_chat_sessions.context_summary` 与 `summary_message_id`（CAS 防覆盖、空摘要不抹旧记忆）；压缩失败自动降级按硬顶截断继续回答。
 
-### 7.4 事件协议（Node → NDJSON → FastAPI → 浏览器）
+### 7.4 事件协议（Node → SSE → FastAPI → SSE → 浏览器）
 
 `start` → `phase`(阶段提示) → `delta`(正文增量) / `thinking`(思考增量) / `tool`(工具开始/结束/进度) → `result`(最终结果与 usage) → `error`。
 
@@ -573,7 +573,7 @@ docker compose --profile full up -d --build
 | 项 | 位置 | 说明 |
 |---|---|---|
 | 大文件持续收敛 | `ResumeEditor.vue`、`ai_chat_service.py` | `Admin.vue` 已面板化，`api/admin/` 与 `api/ai/` 已按域拆包，`ai_chat_service.py` 已拆出 `services/ai_chat/` 子包（`common` / `sessions` / `changes` / `compaction`，主入口后续按需继续收敛），`ResumeEditor.vue` 已拆出样式/模板抽屉、头部 `ResumeEditorHeader.vue`、布局 `useEditorPanelLayout.ts` 与自动保存 `useResumeAutoSave.ts` |
-| thinking 逐 token 穿两跳 | `agent.ts` → NDJSON → FastAPI → 浏览器 | 每次 1–3 字符，一次响应上百条，每条都要一次 `JSON.parse` + `res.write` + 前端状态更新。建议 Node 侧 80–120ms 节流合并；同时 `res.write` 未处理背压（未监听 `drain`） |
+| thinking 逐 token 穿两跳 | `agent.ts` → SSE → FastAPI → 浏览器 | 每次 1–3 字符，一次响应上百条，每条都要一次 `JSON.parse` + `res.write` + 前端状态更新。建议 Node 侧 80–120ms 节流合并；同时 `res.write` 未处理背压（未监听 `drain`） |
 | 工具回调往返 | 每个工具一次跨进程 HTTP | 一轮可能 3 次往返。优化方向：上下文里预置 section 只读快照，减少跨进程往返 |
 | 计费收尾仍阻塞 | `server.ts` 在 `res.end()` 后 `await reportUsage` | 注释写 fire-and-forget，实际占住请求收尾；FastAPI 慢时会拖长 Node 连接生命周期 |
 | 静态共享令牌 | `AI_SERVICE_TOKEN` | §14 决策 1 已列为开放问题。当前「内网 + 无 shell 工具 + Python 侧兜底校验」下风险可控；升级方向是短时签名（时间戳 + HMAC） |

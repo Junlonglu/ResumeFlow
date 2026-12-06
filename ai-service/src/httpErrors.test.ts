@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runHandler } from "./httpErrors.js";
+import { formatSseEvent, runHandler, sendEvent, sendKeepalive } from "./httpErrors.js";
 
 interface FakeResponse {
   headersSent: boolean;
@@ -69,8 +69,30 @@ test("handler 在流式阶段抛错：补 error 事件并收尾，不换状态�
 
   assert.equal(res.statusCode, null, "已经发出的响应头不能再改");
   assert.equal(res.body, undefined, "不能再写 JSON 体");
-  assert.match(res.written, /"type":"error"/);
+  assert.equal(res.written, 'event: error\ndata: {"type":"error","message":"AI 服务内部错误"}\n\n');
   assert.equal(res.ended, 1, "必须收尾，否则客户端一直挂着");
+});
+
+test("SSE 编码与心跳：遵循 event/data/空行边界，转义 Unicode 行分隔符且已结束/异常响应不再写入", () => {
+  assert.equal(
+    formatSseEvent({ type: "delta", text: "第一行\n第二行\u2028第三行\u2029第四行" }),
+    'event: delta\ndata: {"type":"delta","text":"第一行\\n第二行\\u2028第三行\\u2029第四行"}\n\n',
+  );
+  const res = fakeResponse(true);
+  sendEvent(res as never, { type: "start", data: {} });
+  assert.equal(sendKeepalive(res as never), true);
+  assert.equal(res.written, 'event: start\ndata: {"type":"start","data":{}}\n\n: keepalive\n\n');
+
+  res.end();
+  assert.equal(sendKeepalive(res as never), false);
+  sendEvent(res as never, { type: "delta", text: "ignored" });
+  assert.equal(res.written, 'event: start\ndata: {"type":"start","data":{}}\n\n: keepalive\n\n');
+
+  const broken = fakeResponse(true);
+  broken.write = () => {
+    throw new Error("EPIPE");
+  };
+  assert.equal(sendKeepalive(broken as never), false, "写入抛错必须收敛为 false，不能拖垮定时器");
 });
 
 test("handler 正常结束时不写任何额外内容", async () => {

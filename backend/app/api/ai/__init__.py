@@ -7,7 +7,7 @@
 from fastapi import APIRouter
 
 from app.api.ai import chat, records, service_callbacks
-from app.api.ai.common import _format_ndjson_stream_error
+from app.api.ai.common import _format_sse_stream_error
 from app.api.ai.records import _ai_service_task_stream_response, my_ai_records
 from app.api.ai.service_auth import _claimed_scope, guard_turn_scope, require_turn_ticket
 from app.core.config import settings
@@ -39,6 +39,6 @@ __all__ = [
     "require_turn_ticket",
     "guard_turn_scope",
     "_claimed_scope",
-    "_format_ndjson_stream_error",
+    "_format_sse_stream_error",
     "_ai_service_task_stream_response",
 ]

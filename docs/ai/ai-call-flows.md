@@ -10,10 +10,10 @@
 
 ```
 前端 (Vue3, :5173)
-  │  fetch + ReadableStream 读 NDJSON（ai.ts postAiStream）
+  │  fetch + ReadableStream 读 SSE（ai.ts postAiStream）
   ▼
 backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :8300)
-  ├─ 鉴权 / 积分预检 / 任务落库         ──▶    ├─ /v1/chat   对话（流式 NDJSON）
+  ├─ 鉴权 / 积分预检 / 任务落库         ──▶    ├─ /v1/chat   对话（流式 SSE）
   ├─ 转发请求 ai_service_client.py     ──▶    ├─ /v1/task   一次性任务（生成/导入/摘要）
   ├─ 工具回调校验端点 /service/tool/*   ◀──    ├─ /v1/catalog 模型目录 CRUD（routes/catalog.ts）
   ├─ 计费上报端点 /ai/service/usage    ◀──     ├─ /v1/contracts 参数契约（启动自检用）
@@ -48,7 +48,7 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
 2. API 层 `frontend/src/api/ai.ts`：
    - `sendResumeChatMessageStreamApi` → `POST /api/ai/resume-chat/{id}/messages/stream`
    - `regenerateResumeChatMessageStreamApi` → `.../messages/{message_id}/regenerate/stream`
-   - 两者都走 `postAiStream`：**fetch + ReadableStream 逐行读 NDJSON**（非 EventSource），事件类型 `start / delta / phase / result / error`。
+   - 两者都走 `postAiStream`：**fetch + ReadableStream 按块读 SSE**（POST + Bearer 鉴权，非 EventSource），事件类型 `start / delta / phase / result / error`。
 3. 图片附件先经 `uploadAiChatImageApi`（`api/file.ts`）→ `POST /files/upload-ai-chat-image` 存 MinIO，对话请求只带附件引用。
 
 ### 2.2 backend（backend/app/api/ai/ + services/ai_chat_service.py）
@@ -60,16 +60,16 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
    - `_resolve_turn_model_config` 选本轮模型（用户可从「助手可选」策略中挑，缺省用启用策略）
    - `_reject_turn_images` 多模态守卫：模型目录标记不含 image 的策略收到图片直接拒
    - `_precheck_turn_points` 按 points_per_call 预检余额（402 拒绝）
-2. `ai_service_chat_events`（`ai_service_client.py`）组装 payload（message/system_prompt/model_ref/user_id/resume_id/images base64）POST ai-service `/v1/chat`，流式转发 NDJSON。
+2. `ai_service_chat_events`（`ai_service_client.py`）组装 payload（message/system_prompt/model_ref/user_id/resume_id/images base64）POST ai-service `/v1/chat`，流式转发 SSE。
 3. 流结束时保存助手消息、生成 `AiChatMessage`（含 propose-change 时带 `optimized_resume_data` 与 pending 状态）。
 
 ### 2.3 ai-service（src/）
 
-1. `/v1/chat`（`src/server.ts`）校验入参（message 必填、images 解析为 `ImageContent`、model_ref、context），设置 NDJSON 响应头后调 `runChat`（`src/agent.ts`）。
+1. `/v1/chat`（`src/server.ts`）校验入参（message 必填、images 解析为 `ImageContent`、model_ref、context），设置 SSE 响应头（并开启定时注释心跳）后调 `runChat`（`src/agent.ts`）。
 2. `runChat`：
    - 解析 runtime：faux（`src/faux.ts`，确定性演示）或 real（`src/real.ts` 的 `resolveRealModel`：按 `provider/model` 从 models.json 取模型）
    - system prompt：请求自带 `system_prompt`，否则 `buildContextPrompt(DEFAULT_SYSTEM_PROMPT, context)`（`src/prompt.ts`）
-   - 注册工具并跑 pi-agent 单轮推理，流式产出事件（`emit` 回调 → `src/server.ts` 的 `sendEvent` 写 NDJSON 行）。**工具白名单写死在这里**：`update_resume`、`ask_user`、`search_library`、`save_library`、`use_skill`，配置 `SEARCH_PROVIDER` 时追加 `web_search`；`read/bash/edit/write` 一律不注册。
+   - 注册工具并跑 pi-agent 单轮推理，流式产出事件（`emit` 回调 → `src/server.ts` 的 `sendEvent` 写 SSE 帧）。**工具白名单写死在这里**：`update_resume`、`ask_user`、`search_library`、`save_library`、`use_skill`，配置 `SEARCH_PROVIDER` 时追加 `web_search`；`read/bash/edit/write` 一律不注册。
    - 返回按模型聚合的 `ModelUsage[]`
 3. **工具回调**：唯一的写工具 `update_resume`（`src/tools/resume.ts`）不直接改数据，而是把 `changes[]` / `from_library[]` / `reset_pending` 归一成 backend 的 `updates` 形状，回调 `/api/ai/service/tool/update-resume`（`PI_FASTAPI_BASE_URL`）。该端点基于有效暂存（手改时先三方 rebase）或真实简历完成信息库导入与按 id 模块合并（`validate_propose_change`），只回待确认快照不落库。另有只读的 `search_library`（`/info-fragments/search`）、写信息库提案的 `save_library`（`/info-fragments/propose`），以及直接本地执行的 `web_search` / `ask_user` / `use_skill`。
 4. **回合结束计费**：`/v1/chat` 里 `runChat` 返回后，过滤 faux usage，`reportUsage`（`src/billing.ts`）带服务令牌 POST backend `/api/ai/service/usage`（fire-and-forget，不影响用户已收到的回复）。
@@ -160,5 +160,5 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
 | `GET /v1/catalog/env-keys` | `src/routes/catalog.ts` | `*_API_KEY` 环境变量名列表（管理 UI 下拉用） |
 | `POST/PUT/DELETE /v1/catalog/providers[/:key][/models/:id]` | `src/routes/catalog.ts` | 目录 CRUD，写后热重建 runtime |
 | `POST /v1/catalog/remote-models` · `POST /v1/byok/remote-models` | `src/routes/catalog.ts` | 拉上游模型列表：后台通道 / 用户 BYOK 通道 |
-| `POST /v1/chat` | `src/server.ts` | 对话（NDJSON 流式），结束异步 reportUsage |
+| `POST /v1/chat` | `src/server.ts` | 对话（SSE 流式），结束异步 reportUsage |
 | `POST /v1/task` | `src/server.ts` | 一次性任务 `generate_resume` / `import_resume` / `chat_summary`（支持 BYOK `model_override`），usage 随 result 事件返回 |
