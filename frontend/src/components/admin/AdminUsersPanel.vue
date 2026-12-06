@@ -70,6 +70,8 @@ const pointsTargetUser = ref<AdminUser | null>(null)
 // 一次「全员发放」的幂等键：弹窗打开时生成一次，重试 / 双击都复用同一个值，
 // 后端据此把批次号算成确定值，重复提交不会二次加钱。
 const grantRequestId = ref("")
+const singleRequestId = ref("")
+const singleRequestSignature = ref("")
 const grantSubmitting = ref(false)
 const singleSubmitting = ref(false)
 
@@ -122,6 +124,8 @@ function toggleSort(key: UserSortKey) {
 function adjustPoints(user: AdminUser) {
   pointsTargetUser.value = user
   pointsModalMode.value = "single"
+  singleRequestId.value = newGrantRequestId()
+  singleRequestSignature.value = ""
   showPointsModal.value = true
 }
 
@@ -166,12 +170,24 @@ async function executePointsAdjust(points: number, description: string) {
   }
   const user = pointsTargetUser.value
   if (!user || singleSubmitting.value) return
+  // 失败后若管理员改了金额或备注，必须换新的幂等键，避免复用旧键命中上次参数指纹冲突或误回放。
+  const nextSignature = `${points}|${description.trim()}`
+  if (!singleRequestId.value || (singleRequestSignature.value && singleRequestSignature.value !== nextSignature)) {
+    singleRequestId.value = newGrantRequestId()
+  }
+  singleRequestSignature.value = nextSignature
   singleSubmitting.value = true
   try {
-    const updated = (await updateAdminUserFlowPointsApi(user.id, { points_delta: points, description })) as unknown as {
+    const updated = (await updateAdminUserFlowPointsApi(user.id, {
+      points_delta: points,
+      description,
+      request_id: singleRequestId.value || undefined,
+    })) as unknown as {
       flow_points?: number
     }
     user.flow_points = Number(updated?.flow_points ?? user.flow_points + points)
+    singleRequestId.value = ""
+    singleRequestSignature.value = ""
     showPointsModal.value = false
     showGlobalToast(points < 0 ? "扣减调整成功" : "充值调整成功")
   } catch (err: unknown) {

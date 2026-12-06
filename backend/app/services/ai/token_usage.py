@@ -43,16 +43,25 @@ def build_token_usage(
     calls: list[dict[str, Any]] | None = None,
     *,
     estimated: bool = True,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
 ) -> dict[str, Any]:
     input_value = max(0, int(input_tokens or 0))
     output_value = max(0, int(output_tokens or 0))
-    return {
+    result: dict[str, Any] = {
         "input_tokens": input_value,
         "output_tokens": output_value,
         "total_tokens": input_value + output_value,
         "estimated": estimated,
         "calls": calls or [],
     }
+    cache_read_value = max(0, int(cache_read_tokens or 0))
+    cache_write_value = max(0, int(cache_write_tokens or 0))
+    if cache_read_value:
+        result["cache_read_tokens"] = cache_read_value
+    if cache_write_value:
+        result["cache_write_tokens"] = cache_write_value
+    return result
 
 
 def normalize_token_usage(input_data: dict[str, Any] | None, fallback_total: int = 0) -> dict[str, Any]:
@@ -82,13 +91,20 @@ def normalize_token_usage(input_data: dict[str, Any] | None, fallback_total: int
         total_tokens = input_tokens + output_tokens
     normalized_total = max(0, total_tokens if total_tokens else input_tokens + output_tokens)
     normalized_total = max(normalized_total, max(0, input_tokens) + max(0, output_tokens))
-    return {
+    result: dict[str, Any] = {
         "input_tokens": max(0, input_tokens),
         "output_tokens": max(0, output_tokens),
         "total_tokens": normalized_total,
         "estimated": bool(raw.get("estimated", True)),
         "calls": raw.get("calls") if isinstance(raw.get("calls"), list) else [],
     }
+    cache_read = max(0, int(raw.get("cache_read_tokens") or 0))
+    cache_write = max(0, int(raw.get("cache_write_tokens") or 0))
+    if cache_read:
+        result["cache_read_tokens"] = cache_read
+    if cache_write:
+        result["cache_write_tokens"] = cache_write
+    return result
 
 
 def merge_token_usage(input_data: dict[str, Any] | None, token_usage: dict[str, Any]) -> dict[str, Any]:

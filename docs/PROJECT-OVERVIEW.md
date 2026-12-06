@@ -66,7 +66,7 @@ vitaflow/
 ├── backend/               # FastAPI（app/ 为业务代码，tests/ 与 alembic/ 各自独立）
 │   ├── app/
 │   │   ├── api/           # 12 个路由模块（另含 admin/、ai/ 两个聚合子包），只做参数解析与编排
-│   │   ├── services/      # 32 个业务服务（含 storage/、ai_chat/ 子包）
+│   │   ├── services/      # 33 个业务服务（含 storage/、ai_chat/ 子包）
 │   │   ├── models/        # 12 个 SQLAlchemy 模块
 │   │   ├── schemas/       # 8 个 Pydantic 模块
 │   │   ├── core/          # config / security / response / exceptions / database / contracts（跨层上限）/ startup_checks（启动自检）/ resume_schema（简历 JSON 契约）

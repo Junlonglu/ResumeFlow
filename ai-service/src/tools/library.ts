@@ -8,6 +8,7 @@ export interface LibraryToolsDeps {
   fastapiBaseUrl: string;
   serviceToken: string;
   turnTicket: string;
+  requestId?: string;
   userId: number;
   resumeId: number;
   state: TurnState;
@@ -54,7 +55,11 @@ export function createLibraryTools(deps: LibraryToolsDeps): ToolDefinition[] {
       let rawText: string;
       try {
         resp = await deps.fetch(url, {
-          headers: { "X-AI-Service-Token": deps.serviceToken, "X-Turn-Ticket": deps.turnTicket },
+          headers: {
+            "X-AI-Service-Token": deps.serviceToken,
+            "X-Turn-Ticket": deps.turnTicket,
+            ...(deps.requestId ? { "X-Request-ID": deps.requestId } : {}),
+          },
           signal: toolHttpSignal(signal),
         });
         rawText = await resp.text();
@@ -122,7 +127,12 @@ export function createLibraryTools(deps: LibraryToolsDeps): ToolDefinition[] {
       try {
         resp = await deps.fetch(`${base}/api/ai/service/tool/info-fragments/propose`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-AI-Service-Token": deps.serviceToken, "X-Turn-Ticket": deps.turnTicket },
+          headers: {
+            "Content-Type": "application/json",
+            "X-AI-Service-Token": deps.serviceToken,
+            "X-Turn-Ticket": deps.turnTicket,
+            ...(deps.requestId ? { "X-Request-ID": deps.requestId } : {}),
+          },
           body: JSON.stringify({ user_id: deps.userId, resume_id: deps.resumeId, fragments: items }),
           signal: toolHttpSignal(signal),
         });

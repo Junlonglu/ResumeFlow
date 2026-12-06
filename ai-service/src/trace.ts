@@ -276,6 +276,7 @@ export interface TraceReportDeps {
   fastapiBaseUrl: string;
   serviceToken: string;
   turnTicket: string;
+  requestId?: string;
 }
 
 const MAX_ATTEMPTS = 2;
@@ -289,7 +290,12 @@ export async function reportTrace(deps: TraceReportDeps, payload: TurnTracePaylo
     try {
       resp = await deps.fetch(url, {
         method: "POST",
-        headers: { "content-type": "application/json", "x-ai-service-token": deps.serviceToken, "x-turn-ticket": deps.turnTicket },
+        headers: {
+          "content-type": "application/json",
+          "x-ai-service-token": deps.serviceToken,
+          "x-turn-ticket": deps.turnTicket,
+          ...(deps.requestId ? { "x-request-id": deps.requestId } : {}),
+        },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(5_000),
       });

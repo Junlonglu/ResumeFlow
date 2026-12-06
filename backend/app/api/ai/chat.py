@@ -13,6 +13,7 @@ from app.api.ai.common import (
 from app.core.database import get_db
 from app.core.response import success
 from app.core.security import get_current_user
+from app.core.throttle import enforce_rate_limit
 from app.models.user import User
 from app.schemas.ai_chat import (
     AiChatDecisionRequest,
@@ -139,6 +140,7 @@ def resume_chat_send_stream(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    enforce_rate_limit("ai_chat", str(current_user.id), limit=30, window_seconds=60, message="AI 对话请求过于频繁，请稍后再试")
     resume = _pkg_attr("get_resume", get_resume)(db, current_user.id, resume_id)
     content = (payload.content or "").strip()
     if not content:
@@ -166,6 +168,7 @@ def resume_chat_regenerate_stream(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    enforce_rate_limit("ai_chat", str(current_user.id), limit=30, window_seconds=60, message="AI 对话请求过于频繁，请稍后再试")
     resume = _pkg_attr("get_resume", get_resume)(db, current_user.id, resume_id)
     events = stream_ai_service_regenerate(
         current_user.id,

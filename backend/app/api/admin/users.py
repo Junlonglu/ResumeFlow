@@ -1,23 +1,37 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import hashlib
+import json
+import logging
 from typing import Literal, Optional
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.exceptions import AppException
+from app.core.redis import redis_client
 from app.core.response import success
 from app.core.security import get_current_admin
 from app.models.resume import Resume
 from app.models.user import User
 from app.services.admin_audit_service import record_admin_audit
-from app.services.flow_points_service import add_point_transaction, point_number
+from app.services.flow_points_service import add_point_transaction, point_amount, point_number
 from app.api.admin.common import escape_like, page_data, paginate_query, parse_positive_int64
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="", tags=["admin"], dependencies=[Depends(get_current_admin)])
+_POINTS_IDEMPOTENCY_TTL_SECONDS = 86400
+_POINTS_IDEMPOTENCY_PENDING_TTL_SECONDS = 60
+
+
+def _points_idempotency_key(user_id: int, request_id: str) -> str:
+    digest = hashlib.sha256(request_id.encode("utf-8")).hexdigest()[:32]
+    return f"{settings.redis_key_prefix}:admin-points-adjust:{user_id}:{digest}"
 
 
 class UserStateUpdate(BaseModel):
@@ -27,6 +41,7 @@ class UserStateUpdate(BaseModel):
 class UserPointsUpdate(BaseModel):
     points_delta: Decimal
     description: str = "管理员调整 Flow Points"
+    request_id: Optional[str] = Field(default=None, max_length=64)
 
 
 @router.get("/users")
@@ -132,29 +147,85 @@ def update_user_flow_points(
         raise AppException("用户不存在", 404)
     if payload.points_delta == 0:
         raise AppException("调整点数不能为 0", 400)
+
     desc = payload.description.strip() or "管理员调整 Flow Points"
-    txn = add_point_transaction(
-        db,
-        user,
-        "admin_adjust",
-        payload.points_delta,
-        desc,
-    )
-    before_points = point_number(txn.balance_after - txn.points_delta)
-    after_points = point_number(txn.balance_after)
-    record_admin_audit(
-        db,
-        admin,
-        "user.points_adjust",
-        "user",
-        target_id=user.id,
-        summary=f"调整用户 {user.username}（#{user.id}）点数 {payload.points_delta:+}",
-        before={"flow_points": before_points},
-        after={"flow_points": after_points, "points_delta": point_number(txn.points_delta), "description": desc},
-    )
-    db.commit()
+    req_fingerprint = hashlib.sha256(
+        f"{point_amount(payload.points_delta)}|{desc}".encode("utf-8")
+    ).hexdigest()[:32]
+    req_id = (payload.request_id or "").strip()
+    idem_key = _points_idempotency_key(user_id, req_id) if req_id else None
+    claimed_idem = False
+    if idem_key:
+        try:
+            claimed_idem = bool(
+                redis_client.set(idem_key, "PENDING", nx=True, ex=_POINTS_IDEMPOTENCY_PENDING_TTL_SECONDS)
+            )
+            if not claimed_idem:
+                existing = redis_client.get(idem_key)
+                if existing is None:
+                    # 竞态窗口：前一个请求恰好失败清理或 PENDING 刚过期，重抢一次锁，失败则拒之门外不裸奔。
+                    claimed_idem = bool(
+                        redis_client.set(idem_key, "PENDING", nx=True, ex=_POINTS_IDEMPOTENCY_PENDING_TTL_SECONDS)
+                    )
+                    if not claimed_idem:
+                        raise AppException("该点数调整正在处理中，请稍后重试", 409)
+                elif existing == "PENDING":
+                    raise AppException("该点数调整正在处理中，请勿重复提交", 409)
+                else:
+                    cached = json.loads(existing)
+                    cached_fp = cached.get("fingerprint")
+                    if cached_fp and cached_fp != req_fingerprint:
+                        raise AppException("同一请求编号不能用于不同的调整参数，请重新提交", 409)
+                    return success(
+                        {"id": cached["id"], "flow_points": cached["flow_points"], "replayed": True},
+                        "Flow Points 已调整",
+                    )
+        except AppException:
+            raise
+        except (RedisError, ValueError, KeyError):
+            logger.warning("单人调点幂等键不可用，降级直接执行 user_id=%s", user_id, exc_info=True)
+            idem_key = None
+
+    try:
+        txn = add_point_transaction(
+            db,
+            user,
+            "admin_adjust",
+            payload.points_delta,
+            desc,
+        )
+        before_points = point_number(txn.balance_after - txn.points_delta)
+        after_points = point_number(txn.balance_after)
+        record_admin_audit(
+            db,
+            admin,
+            "user.points_adjust",
+            "user",
+            target_id=user.id,
+            summary=f"调整用户 {user.username}（#{user.id}）点数 {payload.points_delta:+}",
+            before={"flow_points": before_points},
+            after={"flow_points": after_points, "points_delta": point_number(txn.points_delta), "description": desc},
+        )
+        db.commit()
+    except Exception:
+        if idem_key and claimed_idem:
+            try:
+                redis_client.delete(idem_key)
+            except RedisError:
+                pass
+        raise
     db.refresh(user)
-    return success({"id": user.id, "flow_points": after_points}, "Flow Points 已调整")
+    result_data = {"id": user.id, "flow_points": after_points}
+    if idem_key and claimed_idem:
+        try:
+            redis_client.set(
+                idem_key,
+                json.dumps({**result_data, "fingerprint": req_fingerprint}),
+                ex=_POINTS_IDEMPOTENCY_TTL_SECONDS,
+            )
+        except RedisError:
+            logger.warning("写入单人调点幂等结果失败 user_id=%s", user_id, exc_info=True)
+    return success(result_data, "Flow Points 已调整")
 
 
 @router.get("/resumes")

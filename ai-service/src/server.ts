@@ -26,6 +26,23 @@ const config = loadConfig();
 const AGENT_DIR = join(process.cwd(), ".pi-agent");
 const app = express();
 const TOKEN_HEADERS = ["authorization", "x-ai-service-token"] as const;
+const REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const activeStreamControllers = new Set<AbortController>();
+const inFlightHandlers = new Set<Promise<unknown>>();
+
+function extractRequestId(req: express.Request): string | undefined {
+  const raw = req.headers["x-request-id"];
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return REQUEST_ID_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function trackInFlight<T>(task: Promise<T>): Promise<T> {
+  inFlightHandlers.add(task);
+  return task.finally(() => {
+    inFlightHandlers.delete(task);
+  });
+}
 
 function tokenMatches(provided: string | undefined): boolean {
   const expected = config.serviceToken.trim();
@@ -49,6 +66,14 @@ function authorize(req: express.Request): boolean {
   }
   return false;
 }
+
+app.use((req, res, next) => {
+  const reqId = extractRequestId(req);
+  if (reqId) {
+    res.setHeader("X-Request-ID", reqId);
+  }
+  next();
+});
 
 // 必须在 express.json 之前鉴权，防止未授权方触发 32MB 请求体解析。
 app.use("/v1", (req, res, next) => {
@@ -179,8 +204,10 @@ function beginSseStream(res: express.Response): { controller: AbortController; s
   res.flushHeaders();
 
   const controller = new AbortController();
+  activeStreamControllers.add(controller);
   let heartbeatTimer: NodeJS.Timeout | undefined;
   const stopHeartbeat = () => {
+    activeStreamControllers.delete(controller);
     if (heartbeatTimer !== undefined) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = undefined;
@@ -195,7 +222,7 @@ function beginSseStream(res: express.Response): { controller: AbortController; s
   // Node 22 在 res.end() 正常结束后也会触发 close，仅未写完时视为客户端断开。
   res.on("close", () => {
     stopHeartbeat();
-    if (!res.writableFinished) controller.abort();
+    if (!res.writableFinished) controller.abort("client_disconnect");
   });
   return { controller, stopHeartbeat };
 }
@@ -253,7 +280,8 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
   if (!byokActive && !thinkingLevel && turnRuntime.kind === "real" && modelRef) {
     thinkingLevel = await platformThinkingLevel(modelRef);
   }
-  console.log(`[vitaflow-ai] model=${modelRef ?? "-"} thinking=${thinkingLevel ?? "default"}`);
+  const requestId = extractRequestId(req);
+  console.log(`[vitaflow-ai] req_id=${requestId ?? "-"} model=${modelRef ?? "-"} thinking=${thinkingLevel ?? "default"}`);
   const context: AiServiceContext | null =
     typeof req.body?.context === "object" && req.body.context !== null ? req.body.context : null;
   const userId = Number.isInteger(req.body?.user_id) ? req.body.user_id : 0;
@@ -333,11 +361,12 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
       thinkingLevel,
       ...(skillCommand ? { skill: { id: skillCommand.skill.id, name: skillCommand.skill.name } } : {}),
       trace: turnTrace,
+      requestId,
     },
     (event) => sendEvent(res, event),
     controller.signal,
   );
-  const clientAborted = controller.signal.aborted;
+  const clientAborted = controller.signal.aborted && controller.signal.reason !== "server_shutdown";
   stopHeartbeat();
   res.end();
   if (requestedRef && modelRef) {
@@ -350,7 +379,9 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
     fastapiBaseUrl: config.fastapiBaseUrl,
     serviceToken: config.serviceToken,
     turnTicket,
+    requestId,
   };
+  // 整个 handleChat 已挂进 inFlightHandlers，优雅停机会等待此处轨迹与计费回调完成。
   const tracePayload = turnTrace.snapshot();
   if (tracePayload) await reportTrace(reportDeps, tracePayload);
   const billableUsage = outcome.usage.filter((entry) => entry.provider !== "faux");
@@ -367,12 +398,12 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
         turn_timing: outcome.timing,
         requested_ref: requestedRef,
       });
-      if (!ok) console.error("[vitaflow-ai] usage report rejected by FastAPI");
+      if (!ok) console.error(`[vitaflow-ai] req_id=${requestId ?? "-"} usage report rejected by FastAPI`);
     } catch (err) {
-      console.error("[vitaflow-ai] usage report failed:", err);
+      console.error(`[vitaflow-ai] req_id=${requestId ?? "-"} usage report failed:`, err);
     }
   } else if (outcome.failed && turnRuntime.kind !== "faux" && !clientAborted) {
-    // 仅上报真实模型失败供后台统计成功率；用户主动断连不算模型失败。
+    // 仅上报真实模型失败（含服务端停机中断）供后台统计；用户主动断连且无消耗不算模型失败。
     try {
       const ok = await reportUsage(reportDeps, {
         user_id: userId,
@@ -387,9 +418,9 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
         turn_timing: outcome.timing,
         requested_ref: requestedRef,
       });
-      if (!ok) console.error("[vitaflow-ai] failure report rejected by FastAPI");
+      if (!ok) console.error(`[vitaflow-ai] req_id=${requestId ?? "-"} failure report rejected by FastAPI`);
     } catch (err) {
-      console.error("[vitaflow-ai] failure report failed:", err);
+      console.error(`[vitaflow-ai] req_id=${requestId ?? "-"} failure report failed:`, err);
     }
   }
   } finally {
@@ -398,7 +429,7 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
   }
 }
 
-app.post("/v1/chat", (req, res) => void runHandler("chat", res, () => handleChat(req, res)));
+app.post("/v1/chat", (req, res) => void trackInFlight(runHandler("chat", res, () => handleChat(req, res))));
 
 // 一次性任务不走 reportUsage 回调，usage 随 result 事件由后端同步结算。
 async function handleTask(req: express.Request, res: express.Response): Promise<void> {
@@ -454,7 +485,7 @@ async function handleTask(req: express.Request, res: express.Response): Promise<
   }
 }
 
-app.post("/v1/task", (req, res) => void runHandler("task", res, () => handleTask(req, res)));
+app.post("/v1/task", (req, res) => void trackInFlight(runHandler("task", res, () => handleTask(req, res))));
 
 // 必须挂在所有路由之后：拦截 body 解析错误与同步抛错，避免 Express 回 HTML 堆栈。
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
@@ -496,9 +527,35 @@ async function main() {
   const shutdown = (sig: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`[vitaflow-ai] received ${sig}, closing gracefully...`);
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(1), 15_000).unref();
+    console.log(
+      `[vitaflow-ai] received ${sig}, closing gracefully (activeStreams=${activeStreamControllers.size}, inFlight=${inFlightHandlers.size})...`,
+    );
+    const forceTimer = setTimeout(() => {
+      console.error("[vitaflow-ai] graceful shutdown timed out after 15s, forcing exit");
+      process.exit(1);
+    }, 15_000);
+    forceTimer.unref();
+
+    // 标明服务端停机原因：避免 runChat 把停机掐断误判成用户主动取消而扣费。
+    for (const ctrl of [...activeStreamControllers]) {
+      ctrl.abort("server_shutdown");
+    }
+    const closePromise = new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+    // 立即释放空闲 Keep-Alive 长连接，避免 server.close 被连接池干等至 15s 强杀。
+    if (typeof server.closeIdleConnections === "function") {
+      server.closeIdleConnections();
+    }
+    void (async () => {
+      // 等整条处理链路（含 res.end 之后的计费/轨迹回调）全部排空，避免 server.close 先触发丢账。
+      while (inFlightHandlers.size > 0) {
+        await Promise.allSettled([...inFlightHandlers]);
+      }
+      await closePromise;
+      clearTimeout(forceTimer);
+      process.exit(0);
+    })();
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));

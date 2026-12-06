@@ -13,6 +13,7 @@ import anyio
 import httpx
 
 from app.core.config import settings
+from app.core.request_context import get_request_id
 from app.core.service_ticket import issue_ticket
 from app.services.storage.storage_service import read_uploaded_file
 
@@ -235,6 +236,9 @@ async def ai_service_chat_events(
         "Authorization": f"Bearer {settings.ai_service_token}",
         "Accept": "text/event-stream",
     }
+    req_id = get_request_id()
+    if req_id and req_id != "-":
+        headers["X-Request-ID"] = req_id
 
     read_seconds = _read_timeout_seconds()
     client = httpx.AsyncClient(transport=transport, timeout=_http_timeout(read_seconds))
@@ -296,6 +300,9 @@ async def ai_service_task_events(
         "Authorization": f"Bearer {settings.ai_service_token}",
         "Accept": "text/event-stream",
     }
+    req_id = get_request_id()
+    if req_id and req_id != "-":
+        headers["X-Request-ID"] = req_id
 
     read_seconds = _read_timeout_seconds(read_timeout_seconds)
     client = httpx.AsyncClient(transport=transport, timeout=_http_timeout(read_seconds))
@@ -379,7 +386,11 @@ def _catalog_headers() -> dict[str, str]:
         from app.core.exceptions import AppException
 
         raise AppException("AI 服务令牌未配置，无法访问模型目录", 503)
-    return {"Authorization": f"Bearer {settings.ai_service_token}"}
+    headers = {"Authorization": f"Bearer {settings.ai_service_token}"}
+    req_id = get_request_id()
+    if req_id and req_id != "-":
+        headers["X-Request-ID"] = req_id
+    return headers
 
 
 def _catalog_url(path: str) -> str:

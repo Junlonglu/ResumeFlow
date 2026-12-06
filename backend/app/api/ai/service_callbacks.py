@@ -299,7 +299,13 @@ def _settle_usage_slot(
     # 路由组：成员模型可能没有单独的配置映射，此时按请求原始引用（组）的配置结算。
     if config is None and payload.requested_ref:
         config = get_config_fn(db, payload.requested_ref.strip())
-    token_usage = build_token_usage(item.input_tokens, item.output_tokens, estimated=False)
+    token_usage = build_token_usage(
+        item.input_tokens,
+        item.output_tokens,
+        estimated=False,
+        cache_read_tokens=item.cache_read_tokens,
+        cache_write_tokens=item.cache_write_tokens,
+    )
     display_model_name = (
         config.name
         if config

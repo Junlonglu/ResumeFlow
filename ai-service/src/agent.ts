@@ -47,6 +47,7 @@ export interface AgentInput {
   skill?: { id: string; name: string };
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   trace?: TurnTracer;
+  requestId?: string;
 }
 
 type Emit = (event: ChatStreamEvent) => void;
@@ -160,6 +161,7 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
     fastapiBaseUrl: config.fastapiBaseUrl,
     serviceToken: config.serviceToken,
     turnTicket: input.turnTicket,
+    requestId: input.requestId,
     userId,
     resumeId,
     sessionId,
@@ -399,7 +401,7 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
         }
       } else if (signal?.aborted) {
         sawError = true;
-        turnError = "请求已取消";
+        turnError = signal.reason === "server_shutdown" ? "AI 服务正在重启，请稍后重试" : "请求已取消";
       } else {
         sendResult(text);
       }
@@ -464,11 +466,14 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
   traceSteps.tool_calls = toolCallCount;
   traceSteps.skills = toolTrace.filter((entry) => entry.kind === "skill").length;
   const timing = buildTurnTiming();
-  if (sawError) {
-    trace?.end({ outcome: "failed", error: turnError, timing, usage: [], replyChars: text.length, steps: traceSteps });
-    return { usage: [], failed: true, error: turnError, toolCalls: toolCallCount, toolQuality: toolQualitySteps(toolTrace), timing };
-  }
   const finalUsage = usage.snapshot();
+  if (sawError) {
+    // 仅在客户端主动断连时保留已产生的真实用量（防止取消免单）；服务端停机掐断不扣用户费。
+    const abortedByClient = Boolean(signal?.aborted && signal.reason !== "server_shutdown");
+    const reportedUsage = abortedByClient ? finalUsage : [];
+    trace?.end({ outcome: "failed", error: turnError, timing, usage: reportedUsage, replyChars: text.length, steps: traceSteps });
+    return { usage: reportedUsage, failed: true, error: turnError, toolCalls: toolCallCount, toolQuality: toolQualitySteps(toolTrace), timing };
+  }
   trace?.end({ outcome: "ok", timing, usage: finalUsage, replyChars: text.length, steps: traceSteps });
   return { usage: finalUsage, failed: false, toolCalls: toolCallCount, toolQuality: toolQualitySteps(toolTrace), timing };
 }

@@ -678,21 +678,41 @@ def post_catalog_remote_models(
         "/v1/catalog/remote-models",
         {"base_url": base_url, "api_key": payload.api_key.strip(), "provider_key": provider_key},
     )
-    if base_url:
-        record_admin_audit(
-            db, admin, "ai_catalog.remote_models_probe", "ai_catalog",
-            target_id=provider_key or None,
-            summary=f"探测远程模型列表（{base_url[:120]}）",
-            after={"provider_key": provider_key, "base_url": base_url, "api_key_supplied": bool(payload.api_key.strip())},
-            commit=True,
-        )
+    target_label = base_url[:120] or provider_key or "unknown"
+    record_admin_audit(
+        db,
+        admin,
+        "ai_catalog.remote_models_probe",
+        "ai_catalog",
+        target_id=provider_key or None,
+        summary=f"探测远程模型列表（{target_label}）",
+        after={"provider_key": provider_key, "base_url": base_url, "api_key_supplied": bool(payload.api_key.strip())},
+        commit=True,
+    )
     return success(data)
 
 
 @router.post("/ai-catalog/providers/{provider_key}/probe")
-def probe_catalog_model(provider_key: str, payload: CatalogProbe):
+def probe_catalog_model(
+    provider_key: str,
+    payload: CatalogProbe,
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
     safe_key = safe_catalog_segment(provider_key, "服务商标识")
-    return success(call_catalog("POST", f"/v1/catalog/providers/{safe_key}/probe", {"model_id": payload.model_id.strip()}))
+    model_id = payload.model_id.strip()
+    data = call_catalog("POST", f"/v1/catalog/providers/{safe_key}/probe", {"model_id": model_id})
+    record_admin_audit(
+        db,
+        admin,
+        "ai_catalog.model_probe",
+        "ai_catalog",
+        target_id=f"{provider_key}/{model_id}"[:80],
+        summary=f"探测目录模型连通性：{provider_key}/{model_id}",
+        after={"provider_key": provider_key, "model_id": model_id, "ok": bool(isinstance(data, dict) and data.get("ok"))},
+        commit=True,
+    )
+    return success(data)
 
 
 @router.get("/ai-catalog/providers/{provider_key}/balance")

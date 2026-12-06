@@ -22,13 +22,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
+from uuid import uuid4
 
 from redis.exceptions import RedisError
-from sqlalchemy import func, select, update
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.config import settings
 from app.core.database import SessionLocal
@@ -48,6 +49,7 @@ from app.services.ai_task_service import (
     expire_stale_pending_tasks,
     settle_overdue_billed_tasks,
 )
+from app.services.alert_service import notify_sweep_anomalies
 from app.services.storage.storage_service import delete_object_names, list_object_names
 
 logger = logging.getLogger(__name__)
@@ -61,6 +63,8 @@ ORPHAN_TURN_SCAN_LIMIT = 200
 ORPHAN_TURN_LOOKBACK_HOURS = 24
 
 SWEEP_LOCK_PREFIX = f"{settings.redis_key_prefix}:maintenance-sweep"
+_RELEASE_LOCK_LUA = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0"
+_FALLBACK_LOCK_TOKEN = "__redis_unavailable_fallback__"
 
 _last_sweep: dict[str, Any] = {}
 
@@ -115,6 +119,31 @@ def close_orphan_turns(db: Session, *, now: datetime | None = None) -> int:
     moment = now or datetime.now()
     cutoff = moment - timedelta(seconds=int(settings.ai_orphan_turn_grace_seconds))
     lookback = moment - timedelta(hours=ORPHAN_TURN_LOOKBACK_HOURS)
+
+    # 在 SQL 层直接排除已有任务行或本回合已有助手回复的正常消息：
+    # 1）避免活跃期前 200 条正常消息占满 LIMIT 饿死后续孤儿回合；
+    # 2）与 reconciliation_service.TURN_LEDGER_SQL 保持「下一条 user 之前是否有 assistant」同一口径。
+    next_user = aliased(AiChatMessage)
+    reply_msg = aliased(AiChatMessage)
+    has_task = exists(select(1).where(AiTask.turn_id == AiChatMessage.id))
+    next_user_id = (
+        select(func.min(next_user.id))
+        .where(
+            next_user.session_id == AiChatMessage.session_id,
+            next_user.role == "user",
+            next_user.id > AiChatMessage.id,
+        )
+        .correlate(AiChatMessage)
+        .scalar_subquery()
+    )
+    has_reply = exists(
+        select(1).where(
+            reply_msg.session_id == AiChatMessage.session_id,
+            reply_msg.role == "assistant",
+            reply_msg.id > AiChatMessage.id,
+            or_(next_user_id.is_(None), reply_msg.id < next_user_id),
+        )
+    )
     candidates = list(
         db.scalars(
             select(AiChatMessage)
@@ -122,6 +151,8 @@ def close_orphan_turns(db: Session, *, now: datetime | None = None) -> int:
                 AiChatMessage.role == "user",
                 AiChatMessage.create_time < cutoff,
                 AiChatMessage.create_time > lookback,
+                ~has_task,
+                ~has_reply,
             )
             .order_by(AiChatMessage.id.asc())
             .limit(ORPHAN_TURN_SCAN_LIMIT)
@@ -129,29 +160,8 @@ def close_orphan_turns(db: Session, *, now: datetime | None = None) -> int:
     )
     if not candidates:
         return 0
-    candidate_ids = [int(msg.id) for msg in candidates]
-    session_ids = {int(msg.session_id) for msg in candidates}
-    max_reply_by_session = {
-        int(sid): int(max_id)
-        for sid, max_id in db.execute(
-            select(AiChatMessage.session_id, func.max(AiChatMessage.id))
-            .where(
-                AiChatMessage.session_id.in_(session_ids),
-                AiChatMessage.role == "assistant",
-            )
-            .group_by(AiChatMessage.session_id)
-        ).all()
-        if max_id is not None
-    }
-    charged_turns = set(
-        db.scalars(select(AiTask.turn_id).where(AiTask.turn_id.in_(candidate_ids))).all()
-    )
     closed = 0
     for message in candidates:
-        if max_reply_by_session.get(int(message.session_id), -1) > int(message.id):
-            continue
-        if int(message.id) in charged_turns:
-            continue
         db.add(
             AiTask(
                 user_id=message.user_id,
@@ -182,8 +192,14 @@ def cleanup_orphan_uploads(db: Session, *, now: datetime | None = None) -> int:
     """
     if not settings.maintenance_orphan_delete_enabled:
         return 0
-    moment = now or datetime.now()
-    cutoff = moment - timedelta(hours=ORPHAN_UPLOAD_MIN_AGE_HOURS)
+    # MinIO / OSS 返回的对象 last_modified 是 UTC，去时区后与这里比较，因此必须统一用 UTC naive。
+    if now is None:
+        moment_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    elif now.tzinfo is not None:
+        moment_utc = now.astimezone(timezone.utc).replace(tzinfo=None)
+    else:
+        moment_utc = now
+    cutoff = moment_utc - timedelta(hours=ORPHAN_UPLOAD_MIN_AGE_HOURS)
     names = list_object_names("ai-chat/", before=cutoff)
     if not names:
         return 0
@@ -196,6 +212,36 @@ def cleanup_orphan_uploads(db: Session, *, now: datetime | None = None) -> int:
     logger.info("清扫发现 %s 个无索引的上传对象（ai-chat/）", len(orphans))
     delete_object_names(orphans)
     return len(orphans)
+
+
+def cleanup_stale_pdf_cache(*, now: datetime | None = None) -> int:
+    """清理超过保留期的历史 PDF 缓存与崩溃残留的 .tmp 临时文件，防止磁盘无限增长。"""
+    cache_dir = settings.export_path / "pdf_cache"
+    if not cache_dir.exists() or not cache_dir.is_dir():
+        return 0
+    if now is None:
+        now_ts = datetime.now().timestamp()
+    else:
+        now_ts = now.timestamp()
+    pdf_cutoff_ts = now_ts - max(int(settings.maintenance_pdf_cache_ttl_days), 1) * 86400
+    tmp_cutoff_ts = now_ts - 3600
+    removed = 0
+    for path in cache_dir.iterdir():
+        if not path.is_file():
+            continue
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        is_stale_pdf = path.name.startswith("resume_") and path.suffix == ".pdf" and mtime < pdf_cutoff_ts
+        is_stale_tmp = path.suffix == ".tmp" and mtime < tmp_cutoff_ts
+        if is_stale_pdf or is_stale_tmp:
+            try:
+                path.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                logger.warning("清理过期 PDF 缓存文件失败：%s", path.name, exc_info=True)
+    return removed
 
 
 def sweep_once(db: Session, *, now: datetime | None = None) -> dict[str, int]:
@@ -214,6 +260,7 @@ def sweep_once(db: Session, *, now: datetime | None = None) -> dict[str, int]:
     counts.setdefault("proposals_stale", 0)
     _run_step("orphan_turns", counts, lambda: close_orphan_turns(db, now=moment))
     _run_step("orphan_uploads", counts, lambda: cleanup_orphan_uploads(db, now=moment))
+    _run_step("pdf_cache_cleaned", counts, lambda: cleanup_stale_pdf_cache(now=moment))
 
     _last_sweep.clear()
     _last_sweep.update(
@@ -224,6 +271,10 @@ def sweep_once(db: Session, *, now: datetime | None = None) -> dict[str, int]:
     )
     if any(value for value in counts.values()):
         logger.info("清扫完成：%s", counts)
+    try:
+        notify_sweep_anomalies(db, counts)
+    except Exception:
+        logger.warning("触发清扫异常告警失败", exc_info=True)
     return counts
 
 
@@ -235,13 +286,46 @@ def _sweep_with_session() -> dict[str, int]:
         db.close()
 
 
-def _acquire_lock(ttl_seconds: int) -> bool:
+def _acquire_lock(ttl_seconds: int) -> str | None:
     """多 worker 时只让一个实例清扫；Redis 不可用则放行（清扫本身幂等）。"""
+    token = uuid4().hex
     try:
-        return bool(redis_client.set(f"{SWEEP_LOCK_PREFIX}:lock", "1", nx=True, ex=ttl_seconds))
+        acquired = bool(redis_client.set(f"{SWEEP_LOCK_PREFIX}:lock", token, nx=True, ex=ttl_seconds))
+        return token if acquired else None
     except RedisError:
         logger.warning("清扫锁不可用，本轮照常执行（幂等）", exc_info=True)
+        return _FALLBACK_LOCK_TOKEN
+
+
+def _release_lock(token: Any) -> None:
+    """清扫结束后立即释放锁，避免 TTL 覆盖下一轮唤醒导致实际清扫间隔翻倍。"""
+    if not isinstance(token, str) or not token or token == _FALLBACK_LOCK_TOKEN:
+        return
+    key = f"{SWEEP_LOCK_PREFIX}:lock"
+    try:
+        eval_fn = getattr(redis_client, "eval", None)
+        if callable(eval_fn):
+            eval_fn(_RELEASE_LOCK_LUA, 1, key, token)
+        else:
+            redis_client.delete(key)
+    except RedisError:
+        logger.warning("释放清扫锁失败（将由 TTL 自动过期）", exc_info=True)
+
+
+def _claim_sweep_slot(cooldown_seconds: int) -> bool:
+    """同周期节流键：防止多 worker 在前一个实例刚释放执行锁后立刻重复扫一遍。"""
+    ttl = max(int(cooldown_seconds), 30)
+    try:
+        return bool(redis_client.set(f"{SWEEP_LOCK_PREFIX}:cooldown", "1", nx=True, ex=ttl))
+    except RedisError:
         return True
+
+
+def _clear_sweep_slot() -> None:
+    try:
+        redis_client.delete(f"{SWEEP_LOCK_PREFIX}:cooldown")
+    except RedisError:
+        pass
 
 
 class MaintenanceSweeper:
@@ -257,14 +341,26 @@ class MaintenanceSweeper:
         self._task: asyncio.Task | None = None
 
     async def _loop(self) -> None:
+        # 周期节流略短于 interval（85%），保证单机不翻倍间隔、多 worker 每周期也只跑一次。
+        slot_ttl = max(int(self.interval * 0.85), 30)
         while not self._stop.is_set():
+            lock_token: Any = None
+            slot_claimed = False
             try:
-                if _acquire_lock(max(self.interval * 2, 60)):
-                    await asyncio.to_thread(_sweep_with_session)
+                slot_claimed = await asyncio.to_thread(_claim_sweep_slot, slot_ttl)
+                if slot_claimed:
+                    lock_token = await asyncio.to_thread(_acquire_lock, max(self.interval * 2, 60))
+                    if lock_token:
+                        await asyncio.to_thread(_sweep_with_session)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - 清扫失败不能杀进程
+                if slot_claimed:
+                    await asyncio.to_thread(_clear_sweep_slot)
                 logger.exception("清扫轮次失败")
+            finally:
+                if lock_token:
+                    await asyncio.to_thread(_release_lock, lock_token)
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=self.interval)
             except asyncio.TimeoutError:

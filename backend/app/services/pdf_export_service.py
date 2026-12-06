@@ -5,6 +5,7 @@ import hashlib
 import importlib.metadata
 import json
 import logging
+import os
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.core import metrics
 from app.core.config import settings
+from app.core.exceptions import AppException
 from app.core.url_guard import probe_public_url
 from app.models.export_record import ExportRecord
 from app.models.resume import Resume
@@ -49,6 +51,19 @@ _pdf_locks: dict[str, tuple[Lock, int]] = {}
 _pdf_locks_guard = Lock()
 # 全局 Chromium 并发渲染上限：避免不同简历同时导出把容器内存打爆。
 _CHROMIUM_RENDER_SEMAPHORE = Semaphore(3)
+# 等锁与等信号量超时：避免高并发 PDF 无限阻塞把 FastAPI 40 线程池全部占死。
+PDF_LOCK_WAIT_TIMEOUT_SECONDS = 15.0
+PDF_SEMAPHORE_WAIT_TIMEOUT_SECONDS = 15.0
+
+
+def _release_pdf_lock_entry(key: str, lock: Lock) -> None:
+    # 计数包含还在等待的人，所以这里读到 1 才代表「没人持有也没人排队」。
+    with _pdf_locks_guard:
+        current, users = _pdf_locks.get(key, (lock, 1))
+        if users <= 1:
+            _pdf_locks.pop(key, None)
+        else:
+            _pdf_locks[key] = (current, users - 1)
 
 
 @contextmanager
@@ -60,7 +75,11 @@ def _pdf_lock(key: str) -> Iterator[None]:
     # 「点导出没反应」的时长，而日志里什么都看不出来。
     metrics.pdf_render_waiting()
     pending_since = time.perf_counter()
-    lock.acquire()
+    acquired = lock.acquire(timeout=PDF_LOCK_WAIT_TIMEOUT_SECONDS)
+    if not acquired:
+        metrics.pdf_render_abandoned()
+        _release_pdf_lock_entry(key, lock)
+        raise AppException("当前 PDF 导出请求较多，请稍后再试", 503)
     metrics.pdf_wait.record(time.perf_counter() - pending_since)
     metrics.pdf_render_started()
     try:
@@ -68,13 +87,7 @@ def _pdf_lock(key: str) -> Iterator[None]:
     finally:
         metrics.pdf_render_finished()
         lock.release()
-        # 计数包含还在等待的人，所以这里读到 1 才代表「没人持有也没人排队」。
-        with _pdf_locks_guard:
-            current, users = _pdf_locks.get(key, (lock, 1))
-            if users <= 1:
-                _pdf_locks.pop(key, None)
-            else:
-                _pdf_locks[key] = (current, users - 1)
+        _release_pdf_lock_entry(key, lock)
 
 # 被拒绝的资源返回 1x1 透明 PNG，而不是抛异常：一张外链头像被挡不该让整份
 # 简历导出失败。WeasyPrint 的 url_fetcher 抛错会中止整个渲染。
@@ -372,7 +385,9 @@ def _render_pdf_with_chromium(html: str, file_path: Path) -> None:
     if settings.pdf_chromium_executable_path:
         launch_options["executable_path"] = settings.pdf_chromium_executable_path
 
-    with _CHROMIUM_RENDER_SEMAPHORE:
+    if not _CHROMIUM_RENDER_SEMAPHORE.acquire(timeout=PDF_SEMAPHORE_WAIT_TIMEOUT_SECONDS):
+        raise AppException("当前 PDF 导出服务繁忙，请稍后再试", 503)
+    try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(**launch_options)
             try:
@@ -392,6 +407,8 @@ def _render_pdf_with_chromium(html: str, file_path: Path) -> None:
                 )
             finally:
                 browser.close()
+    finally:
+        _CHROMIUM_RENDER_SEMAPHORE.release()
 
 
 def _render_pdf_file(renderer: str, html: str, file_path: Path) -> None:
@@ -434,18 +451,28 @@ def _render_source(resume: Union[Resume, ResumeRenderSource]) -> ResumeRenderSou
     return ResumeRenderSource.from_resume(resume)
 
 
+def _touch_cached_pdf(file_path: Path) -> None:
+    """命中缓存时顺手刷新 mtime，使热门简历缓存不被 30 天清扫器误淘汰。"""
+    try:
+        os.utime(file_path, None)
+    except OSError:
+        pass
+
+
 def get_pdf_path(resume: Union[Resume, ResumeRenderSource]) -> Path:
     # 只读快照字段：渲染期间不再回表，也就不再释放/重借连接。
     source = _render_source(resume)
     candidates = [(renderer, _cache_path(source, renderer)) for renderer in _renderer_order()]
     for _, file_path in candidates:
         if file_path.exists() and file_path.stat().st_size > 0:
+            _touch_cached_pdf(file_path)
             return file_path
 
     lock_key = f"resume-{source.id}"
     with _pdf_lock(lock_key):
         for _, file_path in candidates:
             if file_path.exists() and file_path.stat().st_size > 0:
+                _touch_cached_pdf(file_path)
                 return file_path
 
         html = render_resume_html(
@@ -465,6 +492,8 @@ def get_pdf_path(resume: Union[Resume, ResumeRenderSource]) -> Path:
                 tmp_path.replace(file_path)
                 rendered_path = file_path
                 break
+            except AppException:
+                raise
             except Exception as exc:
                 logger.warning("PDF 渲染器 %s 执行失败", renderer, exc_info=True)
                 errors.append(f"{renderer}: {exc}")

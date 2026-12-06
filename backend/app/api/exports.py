@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.exceptions import AppException
 from app.core.security import get_current_user
+from app.core.throttle import enforce_rate_limit
 from app.models.export_record import ExportRecord
 from app.models.user import User
 from app.services.pdf_export_service import export_pdf
@@ -20,6 +21,7 @@ WORD_EXPORT_DISABLED_MESSAGE = "Word 导出已暂停使用，请改用 PDF 导�
 
 @router.post("/{resume_id}/export/pdf")
 def export_resume_pdf(resume_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    enforce_rate_limit("pdf_render", str(current_user.id), limit=20, window_seconds=60, message="PDF 导出过于频繁，请稍后再试")
     resume = get_resume(db, current_user.id, resume_id)
     path = export_pdf(db, current_user.id, resume)
     return FileResponse(path, filename=path.name, media_type="application/pdf")

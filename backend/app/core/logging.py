@@ -6,7 +6,7 @@ from typing import Any
 from app.core.config import settings
 
 
-LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"
+LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(request_id)s | %(name)s | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
@@ -50,16 +50,17 @@ def configure_logging() -> None:
         }
         root_handlers.append("file")
 
-    # 每个 handler 都挂脱敏 filter：即使某个 logger 设置了 propagate=False，
-    # 也不会有未经过滤的输出路径。
+    # 每个 handler 都挂请求上下文 + 脱敏 filter：即使某个 logger 设置了 propagate=False，
+    # 也不会有缺少 request_id 或未经过滤的输出路径。
     for handler in handlers.values():
-        handler["filters"] = ["secret_redact"]
+        handler["filters"] = ["request_context", "secret_redact"]
 
     logging.config.dictConfig(
         {
             "version": 1,
             "disable_existing_loggers": False,
             "filters": {
+                "request_context": {"()": "app.core.request_context.RequestContextFilter"},
                 "secret_redact": {"()": "app.core.redact.SecretRedactingFilter"},
             },
             "formatters": {

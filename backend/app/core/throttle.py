@@ -98,3 +98,18 @@ def clear(scope: str, identity: str) -> None:
 def lock_remaining_minutes(scope: str, identity: str) -> int:
     """给用户看的剩余时间，向上取整到分钟，至少 1 分钟。"""
     return max((retry_after(scope, identity) + 59) // 60, 1)
+
+
+def enforce_rate_limit(
+    scope: str,
+    identity: str,
+    *,
+    limit: int,
+    window_seconds: int,
+    message: str = "请求过于频繁，请稍后再试",
+) -> None:
+    """对高成本接口做固定窗口限速；超限时抛 429，Redis 不可用时 fail-open。"""
+    from app.core.exceptions import AppException
+
+    if hit(scope, identity, limit, window_seconds):
+        raise AppException(message, 429)

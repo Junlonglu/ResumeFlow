@@ -126,10 +126,12 @@ async def ai_service_problems(cfg: Settings) -> tuple[list[str], str]:
         return [], f"连不上 AI 服务 {url}（{exc.__class__.__name__}），跳过跨服务契约核对"
 
     if response.status_code == 401:
-        return [], (
-            f"AI 服务拒绝了本进程的令牌（HTTP 401，{url}）——"
-            "AI_SERVICE_TOKEN 两边不一致，对话链路会全量 401"
-        )
+        return [
+            (
+                f"AI 服务拒绝了本进程的令牌（HTTP 401，{url}）——"
+                "AI_SERVICE_TOKEN 两边不一致，对话链路会全量 401"
+            )
+        ], ""
     if response.status_code != 200:
         return [], f"AI 服务 /v1/contracts 返回 {response.status_code}，跳过跨服务契约核对"
 

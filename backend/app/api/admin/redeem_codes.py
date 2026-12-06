@@ -124,6 +124,7 @@ def export_redeem_codes(
     points: Optional[Decimal] = Query(None, gt=0),
     keyword: str = "",
     db: Session = Depends(get_db),
+    admin: User = Depends(get_current_admin),
 ):
     query = select(FlowPointRedeemCode)
     if status == "used":
@@ -139,6 +140,21 @@ def export_redeem_codes(
             query.order_by(FlowPointRedeemCode.create_time.desc(), FlowPointRedeemCode.id.desc())
             .limit(_REDEEM_CODE_EXPORT_LIMIT)
         )
+    )
+    record_admin_audit(
+        db,
+        admin,
+        "redeem_code.export",
+        "redeem_code",
+        target_id="export",
+        summary=f"导出兑换码 {len(items)} 条",
+        after={
+            "count": len(items),
+            "status": status,
+            "points": point_number(points) if points is not None else None,
+            "keyword": keyword.strip() or None,
+        },
+        commit=True,
     )
     text = "\n".join(item.code for item in items)
     headers = {"Content-Disposition": 'attachment; filename="flow-point-codes.txt"'}

@@ -108,6 +108,12 @@ def pdf_render_started() -> None:
         _pdf_state["active"] += 1
 
 
+def pdf_render_abandoned() -> None:
+    """等锁超时放弃：只把等待数扣回，不计入运行中。"""
+    with _pdf_lock:
+        _pdf_state["waiting"] = max(0, _pdf_state["waiting"] - 1)
+
+
 def pdf_render_finished() -> None:
     with _pdf_lock:
         _pdf_state["active"] = max(0, _pdf_state["active"] - 1)

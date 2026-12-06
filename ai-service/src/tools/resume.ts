@@ -20,6 +20,7 @@ export interface ResumeToolsDeps {
   fastapiBaseUrl: string;
   serviceToken: string;
   turnTicket: string;
+  requestId?: string;
   userId: number;
   resumeId: number;
   /** 缺失时直接报错，禁止让后端回落「最近活跃会话」导致跨标签页拿错守卫上下文。 */
@@ -185,7 +186,12 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
       try {
         resp = await deps.fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-AI-Service-Token": deps.serviceToken, "X-Turn-Ticket": deps.turnTicket },
+          headers: {
+            "Content-Type": "application/json",
+            "X-AI-Service-Token": deps.serviceToken,
+            "X-Turn-Ticket": deps.turnTicket,
+            ...(deps.requestId ? { "X-Request-ID": deps.requestId } : {}),
+          },
           body: JSON.stringify({
             user_id: deps.userId,
             resume_id: deps.resumeId,

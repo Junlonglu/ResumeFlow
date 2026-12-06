@@ -10,6 +10,12 @@
 #   - ai-service 容器同时用于两种模式，PI_FASTAPI_BASE_URL 保持 host.docker.internal
 #     （全栈模式依赖 backend 继续发布 8000 端口），因此无需按模式切换配置
 
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${DOCKER_LOG_MAX_SIZE:-20m}"
+    max-file: "${DOCKER_LOG_MAX_FILE:-5}"
+
 x-backend-build: &backend-build
   build:
     context: ./backend
@@ -33,6 +39,8 @@ services:
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
+    mem_limit: ${MYSQL_MEM_LIMIT:-1536m}
+    logging: *default-logging
     restart: unless-stopped
     healthcheck:
       # 用 MYSQL_PWD 传密，避免密码出现在容器进程列表里；$$ 交由容器内 shell 展开
@@ -53,6 +61,8 @@ services:
     volumes:
       - minio-data:/data
     command: server /data --console-address ":9001"
+    mem_limit: ${MINIO_MEM_LIMIT:-512m}
+    logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:9000/minio/health/live || mc ready local || exit 1"]
       interval: 10s
@@ -67,9 +77,12 @@ services:
       - "${BIND_HOST:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-    command: ["sh", "-c", "if [ -n \"$$REDIS_PASSWORD\" ]; then exec redis-server --requirepass \"$$REDIS_PASSWORD\"; else exec redis-server; fi"]
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-256mb}
+    command: ["sh", "-c", "if [ -n \"$$REDIS_PASSWORD\" ]; then exec redis-server --requirepass \"$$REDIS_PASSWORD\" --maxmemory \"$$REDIS_MAXMEMORY\" --maxmemory-policy volatile-lru; else exec redis-server --maxmemory \"$$REDIS_MAXMEMORY\" --maxmemory-policy volatile-lru; fi"]
     volumes:
       - redis-data:/data
+    mem_limit: ${REDIS_MEM_LIMIT:-384m}
+    logging: *default-logging
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping; else redis-cli ping; fi"]
@@ -116,6 +129,8 @@ services:
       - ./ai-service/.pi-agent:/app/.pi-agent
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    mem_limit: ${AI_SERVICE_MEM_LIMIT:-768m}
+    logging: *default-logging
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8300/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
@@ -143,6 +158,7 @@ services:
       mysql:
         condition: service_healthy
     command: ["alembic", "upgrade", "head"]
+    logging: *default-logging
     restart: "no"
 
   backend:
@@ -190,8 +206,10 @@ services:
         condition: service_healthy
       backend-migrate:
         condition: service_completed_successfully
+    mem_limit: ${BACKEND_MEM_LIMIT:-2560m}
+    logging: *default-logging
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -212,6 +230,8 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    mem_limit: ${FRONTEND_MEM_LIMIT:-256m}
+    logging: *default-logging
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
       interval: 10s

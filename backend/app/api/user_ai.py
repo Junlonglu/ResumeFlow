@@ -20,6 +20,7 @@ from app.core.database import get_db
 from app.core.exceptions import AppException
 from app.core.response import success
 from app.core.security import get_current_user
+from app.core.throttle import enforce_rate_limit
 from app.core.url_guard import probe_public_url
 from app.models.user import User
 from app.schemas.user_ai import (
@@ -113,6 +114,7 @@ def _audit_dict(row: Any) -> dict[str, Any]:
 async def _run_probe(
     db: Session, user_id: int, payload: UserAiCredentialTestIn, credential_id: int | None = None
 ):
+    enforce_rate_limit("byok_probe", str(user_id), limit=15, window_seconds=60, message="模型连接测试过于频繁，请稍后再试")
     api_key = (payload.api_key or "").strip()
     stored = svc.get_credential(db, user_id, credential_id)
     stored_id = stored.id if stored else None
@@ -279,6 +281,7 @@ def list_remote_models(
     SSRF：``UserAiRemoteModelsIn`` 只做了字面校验，这里补一次 DNS 解析后的检查，
     否则用户填一个解析到 127.0.0.1 的域名就能借服务端探内网。
     """
+    enforce_rate_limit("byok_probe", str(current_user.id), limit=15, window_seconds=60, message="获取模型列表过于频繁，请稍后再试")
     allowed, reason = probe_public_url(payload.base_url)
     if not allowed:
         raise AppException(reason, 400)

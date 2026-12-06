@@ -520,7 +520,10 @@ export const getAdminDashboardApi = (range: string) =>
   request.get<DashboardData, DashboardData>("/admin/dashboard", { params: { range } })
 export const getAdminUsersApi = (params: Record<string, unknown>) => request.get<PageData<AdminUser>, PageData<AdminUser>>("/admin/users", { params })
 export const updateAdminUserStatusApi = (id: number, status: "active" | "disabled") => request.patch(`/admin/users/${id}/status`, { status })
-export const updateAdminUserFlowPointsApi = (id: number, data: { points_delta: number; description?: string }) => request.patch(`/admin/users/${id}/flow-points`, data)
+export const updateAdminUserFlowPointsApi = (
+  id: number,
+  data: { points_delta: number; description?: string; request_id?: string },
+) => request.patch(`/admin/users/${id}/flow-points`, data)
 export const grantAllUsersFlowPointsApi = (data: {
   points: number
   description?: string

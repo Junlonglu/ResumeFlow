@@ -198,7 +198,14 @@ describe("AdminUsersPanel", () => {
     wrapper.findComponent({ name: "PointsAdjustModal" }).vm.$emit("confirm", 180, "补偿")
     await flushPromises()
 
-    expect(updateAdminUserFlowPointsApi).toHaveBeenCalledWith(2, { points_delta: 180, description: "补偿" })
+    expect(updateAdminUserFlowPointsApi).toHaveBeenCalledWith(
+      2,
+      expect.objectContaining({
+        points_delta: 180,
+        description: "补偿",
+        request_id: expect.any(String),
+      }),
+    )
     expect(rowButtons(wrapper, "alice").row.text()).toContain("300")
   })
 

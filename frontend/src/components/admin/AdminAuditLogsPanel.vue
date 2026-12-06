@@ -22,10 +22,14 @@ const targetTypeOptions = [
   { label: "点数规则", value: "point_rule" },
   { label: "兑换码", value: "redeem_code" },
   { label: "模型定价", value: "ai_model" },
+  { label: "模型配置", value: "ai_config" },
+  { label: "模型目录", value: "ai_catalog" },
+  { label: "AI 任务", value: "ai_task" },
   { label: "系统设置", value: "settings" },
   { label: "公告", value: "announcement" },
   { label: "意见反馈", value: "feedback" },
   { label: "模板", value: "template" },
+  { label: "岗位预设", value: "resume_starter" },
   { label: "运维清扫", value: "maintenance" },
 ]
 

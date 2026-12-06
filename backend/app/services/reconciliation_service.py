@@ -43,7 +43,14 @@ TURN_LEDGER_SQL = text(
         (SELECT COUNT(*) FROM ai_chat_messages a
           WHERE a.session_id = u.session_id
             AND a.role = 'assistant'
-            AND a.id > u.id)            AS reply_count,
+            AND a.id > u.id
+            AND a.id < COALESCE(
+                (SELECT MIN(u2.id) FROM ai_chat_messages u2
+                  WHERE u2.session_id = u.session_id
+                    AND u2.role = 'user'
+                    AND u2.id > u.id),
+                9223372036854775807
+            ))                          AS reply_count,
         COALESCE(t.task_count, 0)           AS task_count,
         COALESCE(t.pending_count, 0)        AS pending_count,
         COALESCE(t.success_count, 0)        AS success_count,

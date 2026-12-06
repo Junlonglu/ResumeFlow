@@ -353,40 +353,64 @@ def expire_stale_pending_tasks(db: Session, *, now: datetime | None = None, limi
     )
     handled = 0
     for task_id in stale_ids:
-        # 抢占：只有把 pending 改成 failed 的那个进程负责退款。
-        claimed = db.execute(
-            update(AiTask)
-            .where(AiTask.id == task_id, AiTask.status == TASK_PENDING)
-            .values(
-                status=TASK_FAILED,
-                expires_at=None,
-                error_message="任务超时未结算，已自动结束并退回预扣点数",
-                update_time=datetime.now(),
+        # 在同一事务内完成「抢占标失败 + 退还预扣点数」：条件 UPDATE 立即持有行锁防止
+        # 并发重复退款，且若中途进程崩溃会整体回滚，不会出现「已 failed 但永不退款」。
+        try:
+            claimed = db.execute(
+                update(AiTask)
+                .where(AiTask.id == task_id, AiTask.status == TASK_PENDING)
+                .values(
+                    status=TASK_FAILED,
+                    expires_at=None,
+                    error_message="任务超时未结算，已自动结束并退回预扣点数",
+                    update_time=datetime.now(),
+                )
+                .execution_options(synchronize_session=False)
             )
-            .execution_options(synchronize_session=False)
-        )
-        db.commit()
-        if not claimed.rowcount:
-            continue
-        task = db.get(AiTask, task_id)
-        if task is None:
-            continue
-        db.refresh(task)
-        _refund_failed_task_points(db, task)
-        task.billing_status = BILLING_REFUNDED
-        db.add(task)
-        db.commit()
-        handled += 1
+            if not claimed.rowcount:
+                db.rollback()
+                continue
+            task = db.get(AiTask, task_id)
+            if task is None:
+                db.rollback()
+                continue
+            db.refresh(task)
+            _refund_failed_task_points(db, task)
+            task.billing_status = BILLING_REFUNDED
+            db.add(task)
+            db.commit()
+            handled += 1
+        except Exception:
+            db.rollback()
+            raise
     return handled
 
 
+SETTLING_STALE_MINUTES = 15
+
+
 def settle_overdue_billed_tasks(db: Session, *, now: datetime | None = None, limit: int = 100) -> int:
-    """补结算「已交付但没结完账」的任务。返回处理条数。
+    """补结算「已交付但没结完账」的任务（含崩溃遗留的超时 settling）。返回处理条数。
 
     交付与结算分两个事务：进程恰好死在两者之间时，任务停在 success/unbilled，
-    已经没有租约（终态）也没有人再管它——用户用了服务但平台没收钱。
+    或者在抢占 billing_status='settling' 后崩溃，已经没有租约也没有人再管它——
+    用户用了服务但平台没收钱。
     """
     moment = now or datetime.now()
+    # 先把超过 15 分钟仍卡在 settling 的僵尸行退回 unbilled，再走统一幂等结算。
+    settling_cutoff = moment - timedelta(minutes=SETTLING_STALE_MINUTES)
+    db.execute(
+        update(AiTask)
+        .where(
+            AiTask.status == TASK_SUCCESS,
+            AiTask.billing_status == "settling",
+            AiTask.update_time < settling_cutoff,
+        )
+        .values(billing_status=BILLING_UNBILLED, update_time=moment)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+
     overdue = list(
         db.scalars(
             select(AiTask)

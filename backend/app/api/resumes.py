@@ -15,6 +15,7 @@ from app.core.exceptions import AppException
 from app.core.response import success
 from app.core.security import get_current_user
 from app.core.template_config import normalize_template_config
+from app.core.throttle import enforce_rate_limit
 from app.models.ai_chat import AiChatMessage
 from app.models.ai_task import AiTask
 from app.models.user import User
@@ -176,6 +177,8 @@ def import_resume_file(
                 out["import_warnings"] = warnings
             return success(out, message)
 
+        # 走 AI 解析前做单用户限频，防止刷爆大模型导入接口。
+        enforce_rate_limit("ai_task", str(current_user.id), limit=10, window_seconds=60, message="简历导入过于频繁，请稍后再试")
         vision_config_cache: list[AiRuntimeConfig | None] = []
 
         def _check_multimodal() -> bool:
@@ -539,6 +542,7 @@ def preview_html_by_data(
 
 @router.get("/{resume_id}/preview-pdf")
 def preview_pdf(resume_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    enforce_rate_limit("pdf_render", str(current_user.id), limit=20, window_seconds=60, message="PDF 预览过于频繁，请稍后再试")
     resume = get_resume(db, current_user.id, resume_id)
     source = ResumeRenderSource.from_resume(resume)
     # Chromium 首次渲染要 5–60s。先结束只读事务把连接还回池里，否则 15 个并发

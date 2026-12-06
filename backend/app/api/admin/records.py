@@ -17,6 +17,7 @@ from app.models.ai_trace import AiAgentTrace
 from app.models.export_record import ExportRecord
 from app.models.resume import Resume
 from app.models.user import User
+from app.services.admin_audit_service import record_admin_audit
 from app.services.ai.token_usage import normalize_token_usage
 from app.services.flow_points_service import point_number
 from app.api.admin.common import (
@@ -239,6 +240,7 @@ def export_ai_tasks(
     keyword: str = "",
     user_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    admin: User = Depends(get_current_admin),
 ):
     """导出当前筛选条件下的 AI 任务明细（最多 5000 条）。
 
@@ -250,6 +252,24 @@ def export_ai_tasks(
         query = query.where(*conditions)
     rows = db.execute(query.order_by(AiTask.create_time.desc()).limit(_AI_TASK_EXPORT_LIMIT)).all()
     configs_by_id, configs_by_model = _ai_model_config_lookups(db)
+    record_admin_audit(
+        db,
+        admin,
+        "ai_task.export",
+        "ai_task",
+        target_id="export",
+        summary=f"导出 AI 任务明细 {len(rows)} 条",
+        after={
+            "count": len(rows),
+            "status": status,
+            "task_type": task_type,
+            "model": model,
+            "range": window,
+            "user_id": user_id,
+            "keyword": keyword.strip() or None,
+        },
+        commit=True,
+    )
 
     lines = ["时间,用户,任务类型,指令,模型,状态,扣点,输入 Token,输出 Token,总 Token,耗时(ms),简历 ID,简历标题,错误"]
     for task, username, _user_email, resume_title in rows:

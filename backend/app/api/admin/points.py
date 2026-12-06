@@ -103,6 +103,20 @@ def _granted_user_ids(db: Session, batch_no: str) -> set[int]:
     }
 
 
+def _revoked_user_ids(db: Session, batch_no: str) -> set[int]:
+    """该批次已经撤回过的用户 id。用于半途失败后断点续撤，跳过已撤回用户。"""
+    prefix = f"{GRANT_ALL_REVOKE_PREFIX}{batch_no}｜"
+    return {
+        int(user_id)
+        for user_id in db.scalars(
+            select(FlowPointTransaction.user_id).where(
+                FlowPointTransaction.feature_type == "admin_grant_all_revoke",
+                FlowPointTransaction.description.like(f"{escape_like(prefix)}%", escape="\\"),
+            )
+        )
+    }
+
+
 def _batch_description(prefix: str, batch_no: str, description: str) -> str:
     return f"{prefix}{batch_no}｜{description}"[:255]
 
@@ -149,7 +163,8 @@ def grant_all_users_flow_points(
     description = payload.description.strip() or "管理员统一发放 Flow Points"
     batch_no = _grant_batch_no(payload.request_id)
     admin_snapshot = (int(admin.id or 0), (admin.username or "").strip()) if isinstance(admin, User) else admin
-    lock_name = f"grant:{batch_no}"
+    # 同一批次的发放与撤回共用同一把锁，避免发放中途被并发撤回打穿。
+    lock_name = f"batch:{batch_no}"
     lock_token = _acquire_points_lock(lock_name)
     try:
         transaction_description = _batch_description(GRANT_ALL_BATCH_PREFIX, batch_no, description)
@@ -224,11 +239,10 @@ def revoke_all_users_flow_points_grant(
     if not batch_no or not _BATCH_NO_RE.fullmatch(batch_no):
         raise AppException("发放批次号格式无效", 400)
     admin_snapshot = (int(admin.id or 0), (admin.username or "").strip()) if isinstance(admin, User) else admin
-    lock_name = f"revoke:{batch_no}"
+    lock_name = f"batch:{batch_no}"
     lock_token = _acquire_points_lock(lock_name)
     try:
         grant_prefix = escape_like(f"{GRANT_ALL_BATCH_PREFIX}{batch_no}｜")
-        revoke_prefix = escape_like(f"{GRANT_ALL_REVOKE_PREFIX}{batch_no}｜")
         grant_exists = db.scalar(
             select(FlowPointTransaction.id)
             .where(
@@ -240,20 +254,13 @@ def revoke_all_users_flow_points_grant(
         )
         if not grant_exists:
             raise AppException("没有找到可撤回的全员发放批次", 404)
-        revoked_exists = db.scalar(
-            select(FlowPointTransaction.id)
-            .where(
-                FlowPointTransaction.feature_type == "admin_grant_all_revoke",
-                FlowPointTransaction.description.like(f"{revoke_prefix}%", escape="\\"),
-            )
-            .limit(1)
-        )
-        if revoked_exists:
-            raise AppException("该全员发放批次已经撤回，不能重复撤回", 409)
+        # 断点续撤：读取已撤回用户集合，只对尚未撤回的用户继续扣回；全部都已撤回时才报 409。
+        revoked_user_ids = _revoked_user_ids(db, batch_no)
 
         description = payload.description.strip() or "管理员撤回误发放 Flow Points"
         transaction_description = _batch_description(GRANT_ALL_REVOKE_PREFIX, batch_no, description)
         total_count = 0
+        skipped_count = 0
         batch_count = 0
         last_transaction_id = 0
 
@@ -280,8 +287,11 @@ def revoke_all_users_flow_points_grant(
                     select(User).where(User.id.in_([item.user_id for item in grant_transactions]))
                 )
             }
-            batch_count += 1
+            batch_changed = False
             for grant_transaction in grant_transactions:
+                if int(grant_transaction.user_id) in revoked_user_ids:
+                    skipped_count += 1
+                    continue
                 user = users.get(grant_transaction.user_id)
                 if not user:
                     continue
@@ -296,11 +306,18 @@ def revoke_all_users_flow_points_grant(
                     transaction_description,
                     allow_overdraft_to_zero=True,
                 )
+                revoked_user_ids.add(int(grant_transaction.user_id))
                 total_count += 1
+                batch_changed = True
 
             last_transaction_id = int(grant_transactions[-1].id)
-            db.commit()
+            if batch_changed:
+                batch_count += 1
+                db.commit()
             db.expunge_all()
+
+        if total_count == 0 and skipped_count > 0:
+            raise AppException("该全员发放批次已经撤回，不能重复撤回", 409)
 
         record_admin_audit(
             db,
@@ -309,13 +326,14 @@ def revoke_all_users_flow_points_grant(
             "points",
             target_id=batch_no,
             summary=f"撤回全员发放批次 {batch_no}（共 {total_count} 人）",
-            after={"batch_no": batch_no, "count": total_count, "description": description},
+            after={"batch_no": batch_no, "count": total_count, "skipped": skipped_count, "description": description},
             commit=True,
         )
 
         return success(
             {
                 "count": total_count,
+                "skipped": skipped_count,
                 "batch_size": payload.batch_size,
                 "batches": batch_count,
                 "batch_no": batch_no,
@@ -388,21 +406,42 @@ def flow_point_transactions(
     }
     revoked_batch_nos: set[str] = set()
     if grant_batch_nos:
+        grant_filters = [
+            FlowPointTransaction.description.like(f"{escape_like(f'{GRANT_ALL_BATCH_PREFIX}{batch_no}｜')}%", escape="\\")
+            for batch_no in grant_batch_nos
+        ]
         revoke_filters = [
             FlowPointTransaction.description.like(f"{escape_like(f'{GRANT_ALL_REVOKE_PREFIX}{batch_no}｜')}%", escape="\\")
             for batch_no in grant_batch_nos
         ]
-        revoked_descriptions = db.scalars(
-            select(FlowPointTransaction.description).where(
+        granted_users_by_batch: dict[str, set[int]] = {}
+        for uid, description in db.execute(
+            select(FlowPointTransaction.user_id, FlowPointTransaction.description).where(
+                FlowPointTransaction.feature_type == "admin_grant_all",
+                FlowPointTransaction.points_delta > 0,
+                or_(*grant_filters),
+            )
+        ).all():
+            batch_no = _extract_batch_no(description, GRANT_ALL_BATCH_PREFIX)
+            if batch_no:
+                granted_users_by_batch.setdefault(batch_no, set()).add(int(uid))
+
+        revoked_users_by_batch: dict[str, set[int]] = {}
+        for uid, description in db.execute(
+            select(FlowPointTransaction.user_id, FlowPointTransaction.description).where(
                 FlowPointTransaction.feature_type == "admin_grant_all_revoke",
                 or_(*revoke_filters),
             )
-        )
+        ).all():
+            batch_no = _extract_batch_no(description, GRANT_ALL_REVOKE_PREFIX)
+            if batch_no:
+                revoked_users_by_batch.setdefault(batch_no, set()).add(int(uid))
+
+        # 只有该批次已发放的全部用户都已撤回时才隐藏撤回入口；半途中断的批次继续允许断点续撤。
         revoked_batch_nos = {
             batch_no
-            for description in revoked_descriptions
-            for batch_no in [_extract_batch_no(description, GRANT_ALL_REVOKE_PREFIX)]
-            if batch_no
+            for batch_no, granted_uids in granted_users_by_batch.items()
+            if granted_uids and granted_uids.issubset(revoked_users_by_batch.get(batch_no, set()))
         }
     feature_names = {
         "generate_resume": "AI 智能生成",

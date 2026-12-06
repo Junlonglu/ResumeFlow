@@ -16,6 +16,7 @@ storage/uploads/*
 backend/storage/exports/*
 backend/storage/uploads/*
 backend/logs/*.log
+backups/
 !backend/storage/exports/.gitkeep
 !backend/storage/uploads/.gitkeep
 .idea/

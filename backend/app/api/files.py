@@ -7,7 +7,9 @@ from app.core.database import get_db
 from app.core.response import success
 from app.core.security import get_current_admin, get_current_user, user_from_token
 from app.core.signed_url import verify_signature
+from app.core.throttle import enforce_rate_limit
 from app.models.user import User
+from app.services.admin_audit_service import record_admin_audit
 from app.services.preview_service import ALLOWED_FONT_FILES
 from app.services.storage.storage_service import (
     is_allowed_object_name,
@@ -28,6 +30,7 @@ def upload_avatar_file(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    enforce_rate_limit("file_upload", str(current_user.id), limit=30, window_seconds=60, message="文件上传过于频繁，请稍后再试")
     return success(upload_avatar(db, current_user.id, file))
 
 
@@ -37,7 +40,18 @@ def upload_announcement_image_file(
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
 ):
-    return success(upload_announcement_image(db, current_admin.id, file))
+    result = upload_announcement_image(db, current_admin.id, file)
+    record_admin_audit(
+        db,
+        current_admin,
+        "announcement.image_upload",
+        "announcement",
+        target_id=result.get("object_name") if isinstance(result, dict) else None,
+        summary="上传公告图片",
+        after={"object_name": result.get("object_name"), "file_name": file.filename} if isinstance(result, dict) else None,
+        commit=True,
+    )
+    return success(result)
 
 
 @router.post("/upload-ai-chat-image")
@@ -46,6 +60,7 @@ def upload_ai_chat_image_file(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    enforce_rate_limit("file_upload", str(current_user.id), limit=30, window_seconds=60, message="文件上传过于频繁，请稍后再试")
     return success(upload_ai_chat_image(db, current_user.id, file))
 
 

@@ -9,6 +9,7 @@ export interface UsageReportDeps {
   serviceToken: string;
   /** 回合票据：绑定用户与回合身份，缺失即 401。 */
   turnTicket: string;
+  requestId?: string;
 }
 
 export interface UsageReportPayload {
@@ -65,6 +66,7 @@ export async function reportUsage(deps: UsageReportDeps, payload: UsageReportPay
           "content-type": "application/json",
           "x-ai-service-token": deps.serviceToken,
           "x-turn-ticket": deps.turnTicket,
+          ...(deps.requestId ? { "x-request-id": deps.requestId } : {}),
         },
         body: JSON.stringify(payload),
         // 对话流已发完，限定超时避免挂起占住请求收尾。

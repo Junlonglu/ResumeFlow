@@ -452,7 +452,12 @@ def build_dashboard_payload(db: Session, window: str = "7d") -> dict[str, Any]:
             model_item["output_tokens"] = int(model_item["output_tokens"]) + output_tokens
             model_item["points_used"] = point_amount(model_item["points_used"]) + point_amount(points_used or 0)
 
-        price = price_by_ref.get(model_key) if model_key else None
+        # 用户自带模型（BYOK）不消耗平台 API 额度，剔除出平台美元成本统计。
+        is_byok = (
+            str(payload.get("billing_mode") or "").strip().lower() == "byok"
+            or str(payload.get("pi_model_ref") or "").strip().startswith("byok-")
+        )
+        price = None if is_byok else (price_by_ref.get(model_key) if model_key else None)
         if price is not None:
             priced_calls += 1
             cost_usd += input_tokens / 1_000_000 * price[0] + output_tokens / 1_000_000 * price[1]

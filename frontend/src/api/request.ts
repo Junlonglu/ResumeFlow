@@ -26,13 +26,16 @@ export class ApiError extends Error {
   code?: number
   /** 后端错误响应里的 data（如 409 的 latest_revision）。 */
   data?: unknown
+  /** 后端返回的请求追踪编号（X-Request-ID），便于排障定位日志。 */
+  requestId?: string
 
-  constructor(message: string, status = 0, code?: number, data?: unknown) {
+  constructor(message: string, status = 0, code?: number, data?: unknown, requestId?: string) {
     super(message)
     this.name = "ApiError"
     this.status = status
     this.code = code
     this.data = data
+    this.requestId = requestId
   }
 }
 
@@ -76,6 +79,8 @@ request.interceptors.response.use(
   async (error) => {
     if (axios.isCancel(error)) throw error
     const status: number = error.response?.status ?? 0
+    const rawReqId = error.response?.headers?.["x-request-id"]
+    const requestId = typeof rawReqId === "string" && rawReqId.trim() ? rawReqId.trim() : undefined
     if (status === 401) {
       redirectToLoginOn401()
     }
@@ -96,7 +101,10 @@ request.interceptors.response.use(
         }
       }
     }
-    throw new ApiError(message, status, code, payload)
+    if (status >= 500 && requestId && !message.includes(requestId)) {
+      message = `${message}（请求编号：${requestId}）`
+    }
+    throw new ApiError(message, status, code, payload, requestId)
   },
 )
 

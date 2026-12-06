@@ -238,11 +238,13 @@ def test_remote_mismatch_fails_even_in_development(fake_httpx):
 
 
 def test_token_rejection_is_reported_as_such(fake_httpx):
-    """401 和「连不上」不是一回事：前者是令牌不一致，后者是没起来。"""
+    """401 和「连不上」不是一回事：前者是确定性令牌不一致，必须拦截启动。"""
     fake_httpx.response = _FakeResponse(401, {"message": "unauthorized"})
     problems, unreachable = asyncio.run(ai_service_problems(_settings()))
-    assert problems == []
-    assert "令牌" in unreachable
+    assert unreachable == ""
+    assert any("令牌" in item for item in problems)
+    with pytest.raises(StartupContractError):
+        asyncio.run(run_startup_checks(_settings()))
 
 
 def test_same_problem_from_both_tiers_is_reported_once(fake_httpx):

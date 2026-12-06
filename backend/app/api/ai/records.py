@@ -22,6 +22,7 @@ from app.core.exceptions import AppException
 from app.core.request_utils import get_client_ip
 from app.core.response import success
 from app.core.security import get_current_user
+from app.core.throttle import enforce_rate_limit
 from app.models.ai_config import FlowPointRule, FlowPointTransaction
 from app.models.ai_task import AiTask
 from app.models.resume import Resume
@@ -310,6 +311,7 @@ def generate_resume_stream_api(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    enforce_rate_limit("ai_task", str(current_user.id), limit=10, window_seconds=60, message="AI 生成请求过于频繁，请稍后再试")
     # 先解析模型配置再扣点建任务：解析失败时直接报错，且把 config 复用进建任务避免二次查询。
     config = get_active_ai_config(db)
     task = create_feature_task(

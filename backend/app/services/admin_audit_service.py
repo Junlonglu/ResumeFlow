@@ -10,6 +10,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import DetachedInstanceError
 
+from app.core.redact import redact
+from app.core.request_context import get_client_ip_ctx
 from app.core.sql_utils import escape_like
 from app.models.admin_audit import AdminAuditLog
 from app.models.user import User
@@ -17,6 +19,23 @@ from app.models.user import User
 logger = logging.getLogger(__name__)
 
 _MAX_STR_LEN = 400
+_SENSITIVE_KEY_TOKENS = (
+    "api_key",
+    "apikey",
+    "secret",
+    "password",
+    "passwd",
+    "authorization",
+    "private_key",
+    "access_token",
+    "refresh_token",
+    "auth_token",
+    "service_token",
+    "id_token",
+    "session_token",
+    "csrf_token",
+    "bearer_token",
+)
 
 ACTION_LABELS: dict[str, str] = {
     "user.status_update": "变更用户状态",
@@ -29,6 +48,7 @@ ACTION_LABELS: dict[str, str] = {
     "announcement.update": "更新公告",
     "announcement.status_update": "变更公告状态",
     "announcement.delete": "删除公告",
+    "announcement.image_upload": "上传公告图片",
     "feedback.update": "处理用户反馈",
     "feedback.send_email": "反馈发送结果邮件",
     "template.update": "更新模板展示",
@@ -43,6 +63,8 @@ ACTION_LABELS: dict[str, str] = {
     "redeem_code.status_update": "变更兑换码状态",
     "redeem_code.update": "编辑兑换码",
     "redeem_code.delete": "删除兑换码",
+    "redeem_code.export": "导出兑换码",
+    "ai_task.export": "导出 AI 任务明细",
     "model_pricing.save": "保存模型定价",
     "ai_config.create": "创建模型配置",
     "ai_config.update": "更新模型配置",
@@ -51,6 +73,8 @@ ACTION_LABELS: dict[str, str] = {
     "ai_catalog.provider_update": "更新模型服务商",
     "ai_catalog.provider_delete": "删除模型服务商",
     "ai_catalog.provider_sync_dev": "同步服务商模型资料",
+    "ai_catalog.remote_models_probe": "探测远程模型列表",
+    "ai_catalog.model_probe": "探测目录模型连通性",
     "ai_catalog.model_create": "添加目录模型",
     "ai_catalog.model_update": "更新目录模型",
     "ai_catalog.model_delete": "删除目录模型",
@@ -74,6 +98,7 @@ TARGET_TYPE_LABELS: dict[str, str] = {
     "ai_model": "模型定价",
     "ai_config": "模型配置",
     "ai_catalog": "模型目录",
+    "ai_task": "AI 任务",
     "maintenance": "运维清扫",
 }
 
@@ -118,6 +143,16 @@ def _resolve_admin_identity(admin: Any) -> tuple[int, str]:
     return 0, "system"
 
 
+def _is_sensitive_key(key: str) -> bool:
+    lower = key.strip().lower()
+    if lower in {"api_key_supplied", "api_key_set", "api_key_updated", "has_api_key", "has_secret"}:
+        return False
+    # 仅匹配凭据类键名与单数 *_token，避免误伤 maxTokens / points_per_million_*_tokens 等计费/限额字段。
+    if lower == "token" or lower.endswith("_token") or lower.endswith("-token"):
+        return True
+    return any(tok in lower for tok in _SENSITIVE_KEY_TOKENS)
+
+
 def _json_safe(value: Any, depth: int = 0) -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         return value
@@ -126,16 +161,25 @@ def _json_safe(value: Any, depth: int = 0) -> Any:
     if isinstance(value, (datetime, date)):
         return value.isoformat()
     if isinstance(value, str):
-        if len(value) > _MAX_STR_LEN:
-            return value[:_MAX_STR_LEN] + f"...（共 {len(value)} 字）"
-        return value
+        cleaned = redact(value)
+        if len(cleaned) > _MAX_STR_LEN:
+            return cleaned[:_MAX_STR_LEN] + f"...（共 {len(cleaned)} 字）"
+        return cleaned
     if depth >= 4:
-        return str(value)[:_MAX_STR_LEN]
+        return redact(str(value))[:_MAX_STR_LEN]
     if isinstance(value, dict):
-        return {str(k): _json_safe(v, depth + 1) for k, v in list(value.items())[:50]}
+        result: dict[str, Any] = {}
+        for k, v in list(value.items())[:50]:
+            key_str = str(k)
+            # 布尔开关（如是否提供过密钥）不含明文，原样保留。
+            if _is_sensitive_key(key_str) and v and not isinstance(v, bool):
+                result[key_str] = "***"
+            else:
+                result[key_str] = _json_safe(v, depth + 1)
+        return result
     if isinstance(value, (list, tuple, set)):
         return [_json_safe(v, depth + 1) for v in list(value)[:50]]
-    return str(value)[:_MAX_STR_LEN]
+    return redact(str(value))[:_MAX_STR_LEN]
 
 
 def record_admin_audit(
@@ -178,6 +222,14 @@ def record_admin_audit(
             db.flush()
         if commit:
             db.commit()
+        logger.info(
+            "admin_audit action=%s target=%s/%s admin_id=%s ip=%s",
+            action,
+            target_type,
+            target_id if target_id is not None else "-",
+            admin_id,
+            get_client_ip_ctx() or "-",
+        )
         return entry
     except SQLAlchemyError:
         if commit:

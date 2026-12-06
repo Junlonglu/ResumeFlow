@@ -123,6 +123,14 @@ class Settings(BaseSettings):
     # 存储侧孤儿对象的真实删除默认关闭：只统计不删。头像对象即便索引行已删
     # 也可能仍被分享简历引用，自动删会直接打断外部访客看到的页面。
     maintenance_orphan_delete_enabled: bool = False
+    # 导出 PDF 缓存默认保留 30 天，到期后由清扫器自动清理释放磁盘空间。
+    maintenance_pdf_cache_ttl_days: int = Field(default=30, ge=1, le=365)
+
+    # ---- 运维告警（可选）----
+    # 支持飞书 / 钉钉 / 企业微信 / 通用 JSON Webhook，或配置运维邮箱（复用 SMTP）。
+    alert_webhook_url: str = ""
+    alert_email: str = ""
+    alert_cooldown_seconds: int = Field(default=1800, ge=60)
 
     storage_provider: str = "minio"
     storage_public_url_mode: str = "proxy"

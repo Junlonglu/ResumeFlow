@@ -19,7 +19,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], Any], ...] = (
     (
         re.compile(
             r"(?i)(authorization|x-api-key|api[_-]?key|access[_-]?token|secret)"
-            r"(\"?\s*[:=]\s*\"?)([^\s,;\"'&}\]\)]+)"
+            r"(\"?\s*[:=]\s*\"?)(?:(?:bearer|basic)\s+)?([^\s,;\"'&}\]\)]+)"
         ),
         lambda m: f"{m.group(1)}{m.group(2)}{_MASK}",
     ),

@@ -305,6 +305,7 @@ class SweepOnceTest(unittest.TestCase):
             "proposals_stale",
             "orphan_turns",
             "orphan_uploads",
+            "pdf_cache_cleaned",
         ):
             self.assertIn(key, counts, f"清扫计数缺少 {key}")
             self.assertGreaterEqual(counts[key], 0, f"{key} 取值异常：{counts[key]}")
@@ -351,8 +352,10 @@ class SweeperRunnerTest(unittest.IsolatedAsyncioTestCase):
             finished.set()
 
         runner = maintenance_service.MaintenanceSweeper(interval_seconds=60)
-        with patch.object(maintenance_service, "_sweep_with_session", slow_sweep), patch.object(
-            maintenance_service, "_acquire_lock", lambda ttl: True
+        with (
+            patch.object(maintenance_service, "_sweep_with_session", slow_sweep),
+            patch.object(maintenance_service, "_claim_sweep_slot", lambda ttl: True),
+            patch.object(maintenance_service, "_acquire_lock", lambda ttl: True),
         ):
             runner.start()
             # 等这一轮真的开始，再发停止信号
