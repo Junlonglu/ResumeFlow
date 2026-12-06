@@ -34,11 +34,16 @@ def _extract_error(raw: bytes) -> str:
         return text
 
 
-def _http_timeout() -> httpx.Timeout:
+def _http_timeout(read_timeout_seconds: float | None = None) -> httpx.Timeout:
     # 读超时必须大于 Node 回合总时长（见 core.contracts），否则代理会先于 Node 错误事件断流。
+    read_seconds = (
+        float(read_timeout_seconds)
+        if read_timeout_seconds is not None and read_timeout_seconds > 0
+        else settings.ai_proxy_read_timeout_ms / 1000
+    )
     return httpx.Timeout(
         connect=5,
-        read=settings.ai_proxy_read_timeout_ms / 1000,
+        read=read_seconds,
         write=10,
         pool=5,
     )
@@ -161,8 +166,10 @@ async def ai_service_task_events(
     input_payload: dict[str, Any],
     *,
     model_ref: str | None = None,
+    model_override: dict[str, Any] | None = None,
     images: list[dict[str, str]] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    read_timeout_seconds: float | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """流式代理一次性任务 /v1/task；token 用量随 result 事件同步回传结算。"""
     if not settings.ai_service_token:
@@ -172,13 +179,15 @@ async def ai_service_task_events(
     payload: dict[str, Any] = {"task": task_type, "input": input_payload}
     if model_ref:
         payload["model"] = model_ref
+    if model_override:
+        payload["model_override"] = model_override
     if images:
         payload["images"] = images
 
     url = f"{settings.ai_service_url.rstrip('/')}/v1/task"
     headers = {"Authorization": f"Bearer {settings.ai_service_token}"}
 
-    client = httpx.AsyncClient(transport=transport, timeout=_http_timeout())
+    client = httpx.AsyncClient(transport=transport, timeout=_http_timeout(read_timeout_seconds))
     try:
         async with client.stream("POST", url, json=payload, headers=headers) as resp:
             if resp.status_code != 200:
@@ -216,8 +225,10 @@ async def ai_service_task_result(
     input_payload: dict[str, Any],
     *,
     model_ref: str | None = None,
+    model_override: dict[str, Any] | None = None,
     images: list[dict[str, str]] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    read_timeout_seconds: float | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """执行一次性任务直到结束，返回 ``(result_data, usage)``，失败抛 AppException。"""
     from app.core.exceptions import AppException
@@ -228,8 +239,10 @@ async def ai_service_task_result(
         task_type,
         input_payload,
         model_ref=model_ref,
+        model_override=model_override,
         images=images,
         transport=transport,
+        read_timeout_seconds=read_timeout_seconds,
     ):
         event_type = event.get("type")
         if event_type == "result":

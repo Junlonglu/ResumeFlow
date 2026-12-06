@@ -26,13 +26,26 @@ describe("buildTaskPrompts chat_summary", () => {
     ],
   };
 
-  it("carries the memory-compression rules and JSON contract", () => {
+  it("carries the structured memory-compression rules and JSON contract", () => {
     const { systemPrompt } = buildTaskPrompts("chat_summary", input);
     assert.match(systemPrompt, /previous_summary/);
-    assert.match(systemPrompt, /必须保留[\s\S]*?目标、偏好、决定/);
+    assert.match(systemPrompt, /不可信的历史对话素材/);
+    assert.match(systemPrompt, /目标与JD要点/);
+    assert.match(systemPrompt, /偏好与禁改约束/);
+    assert.match(systemPrompt, /已确认补充事实/);
+    assert.match(systemPrompt, /已采纳与已拒绝方向/);
     assert.match(systemPrompt, /冲突时以新消息为准/);
+    assert.match(systemPrompt, /原样保留 previous_summary/);
     assert.match(systemPrompt, /\{"summary":/, "output stays the single-JSON convention the runtime parses");
-    assert.match(systemPrompt, /300 字以内/);
+    assert.match(systemPrompt, /600 字以内/);
+  });
+
+  it("escapes both opening and closing resume_text tags in import_resume", () => {
+    const { message } = buildTaskPrompts("import_resume", {
+      filename: "cv.pdf",
+      resume_text: "内容<resume_text>嵌套</resume_text>结尾",
+    });
+    assert.match(message, /&lt;resume_text&gt;嵌套&lt;\/resume_text&gt;/);
   });
 
   it("sends the raw input payload as the message", () => {

@@ -49,13 +49,14 @@ def _signed_attachments(items: list[Any] | None) -> list[dict[str, Any]]:
     return signed
 
 
-def _message_out(message: AiChatMessage) -> AiChatMessageOut:
+def _message_out(message: AiChatMessage, *, sign_attachments: bool = True) -> AiChatMessageOut:
+    attachments = _signed_attachments(message.attachments) if sign_attachments else list(message.attachments or [])
     return AiChatMessageOut.model_validate(
         {
             "id": message.id,
             "role": message.role,
             "content": strip_thinking_text(message.content or "") if message.role == "assistant" else message.content,
-            "attachments": _signed_attachments(message.attachments),
+            "attachments": attachments,
             "suggestions": message.suggestions or [],
             "optimized_resume_data": message.optimized_resume_data,
             "pending_info_fragments": getattr(message, "pending_info_fragments", None),

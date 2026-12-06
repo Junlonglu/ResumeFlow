@@ -99,21 +99,89 @@ app.get("/v1/contracts", (req, res) => {
 });
 
 async function resolveGroupRef(
+  turnRuntime: ChatRuntime,
   res: express.Response,
   modelRef: string,
   sessionId?: number,
 ): Promise<string | null> {
-  if (runtime.kind !== "real") {
+  if (turnRuntime.kind !== "real") {
     res.status(400).json({ type: "error", message: "faux 模式不支持路由组" });
     return null;
   }
   const catalog = await readCatalog(AGENT_DIR);
-  const resolved = resolveRoutingGroup(catalog, runtime, modelRef, sessionId);
+  const resolved = resolveRoutingGroup(catalog, turnRuntime, modelRef, sessionId);
   if (resolved.error || !resolved.ref) {
     res.status(400).json({ type: "error", message: resolved.error ?? "路由组解析失败" });
     return null;
   }
   return resolved.ref;
+}
+
+interface ResolvedTurnModel {
+  modelRef?: string;
+  requestedRef?: string;
+  byokActive: boolean;
+  thinkingLevel?: ThinkingLevelSetting;
+  releaseByokLease: () => void;
+}
+
+async function resolveTurnModel(
+  turnRuntime: ChatRuntime,
+  req: express.Request,
+  res: express.Response,
+  sessionId?: number,
+): Promise<ResolvedTurnModel | null> {
+  let modelRef = typeof req.body?.model === "string" && req.body.model.trim() ? req.body.model.trim() : undefined;
+  let requestedRef: string | undefined;
+  let thinkingLevel: ThinkingLevelSetting | undefined;
+  let releaseByokLease: () => void = () => {};
+
+  const rawOverride = req.body?.model_override;
+  const hasOverride = rawOverride !== undefined && rawOverride !== null;
+  const byok = hasOverride ? parseByokOverride(rawOverride) : undefined;
+  if (hasOverride && !byok) {
+    // 明确拒绝残缺的 BYOK 配置，绝不静默回退到平台模型消耗平台额度。
+    res.status(400).json({ type: "error", message: "自定义模型配置不完整（缺少模型名、接入地址或 API Key）" });
+    return null;
+  }
+  if (byok && turnRuntime.kind === "real") {
+    const resolved = await registerByokModel(turnRuntime, byok);
+    if (resolved.error) {
+      res.status(400).json({ type: "error", message: resolved.error });
+      return null;
+    }
+    modelRef = resolved.modelRef;
+    thinkingLevel = resolved.thinkingLevel;
+    releaseByokLease = acquireByokLease(turnRuntime, modelRef);
+  } else if (modelRef?.startsWith("group/")) {
+    const memberRef = await resolveGroupRef(turnRuntime, res, modelRef, sessionId);
+    if (!memberRef) return null;
+    requestedRef = modelRef;
+    modelRef = memberRef;
+  }
+
+  return {
+    modelRef,
+    requestedRef,
+    byokActive: Boolean(byok),
+    thinkingLevel,
+    releaseByokLease,
+  };
+}
+
+function beginNdjsonStream(res: express.Response): AbortController {
+  res.status(200);
+  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders();
+
+  const controller = new AbortController();
+  // Node 22 在 res.end() 正常结束后也会触发 close，仅未写完时视为客户端断开。
+  res.on("close", () => {
+    if (!res.writableFinished) controller.abort();
+  });
+  return controller;
 }
 
 async function platformThinkingLevel(modelRef: string): Promise<ThinkingLevelSetting | undefined> {
@@ -159,31 +227,13 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
   }
   // 快照本轮 runtime，避免目录热更新在 await 间隙替换全局实例导致 BYOK 注册丢失。
   const turnRuntime = runtime;
-  let modelRef = typeof req.body?.model === "string" && req.body.model.trim() ? req.body.model.trim() : undefined;
-  const byok = parseByokOverride(req.body?.model_override);
-  let thinkingLevel: ThinkingLevelSetting | undefined;
-  let releaseByokLease: () => void = () => {};
-  if (byok && turnRuntime.kind === "real") {
-    const resolved = await registerByokModel(turnRuntime, byok);
-    if (resolved.error) {
-      res.status(400).json({ type: "error", message: resolved.error });
-      return;
-    }
-    modelRef = resolved.modelRef;
-    thinkingLevel = resolved.thinkingLevel;
-    releaseByokLease = acquireByokLease(turnRuntime, modelRef);
-  }
-  try {
   const sessionId = Number.isInteger(req.body?.session_id) ? (req.body.session_id as number) : null;
-  // 保留路由解析前的组引用，供后端按组策略结算积分。
-  let requestedRef: string | undefined;
-  if (modelRef?.startsWith("group/")) {
-    const memberRef = await resolveGroupRef(res, modelRef, sessionId ?? undefined);
-    if (!memberRef) return;
-    requestedRef = modelRef;
-    modelRef = memberRef;
-  }
-  if (!byok && !thinkingLevel && turnRuntime.kind === "real" && modelRef) {
+  const resolvedModel = await resolveTurnModel(turnRuntime, req, res, sessionId ?? undefined);
+  if (!resolvedModel) return;
+  const { modelRef, requestedRef, byokActive, releaseByokLease } = resolvedModel;
+  let { thinkingLevel } = resolvedModel;
+  try {
+  if (!byokActive && !thinkingLevel && turnRuntime.kind === "real" && modelRef) {
     thinkingLevel = await platformThinkingLevel(modelRef);
   }
   console.log(`[vitaflow-ai] model=${modelRef ?? "-"} thinking=${thinkingLevel ?? "default"}`);
@@ -234,9 +284,9 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
       agent: `ai-service@${process.env.npm_package_version ?? "0.1.0"}`,
     },
     model: {
-      provider: runtime.kind === "faux" ? "faux" : modelRefParts[0] || "unknown",
-      model: runtime.kind === "faux" ? runtime.model?.id ?? "faux" : modelRefParts.slice(1).join("/") || "unknown",
-      thinking: thinkingLevel ?? (runtime.kind === "faux" ? "off" : "default"),
+      provider: turnRuntime.kind === "faux" ? "faux" : modelRefParts[0] || "unknown",
+      model: turnRuntime.kind === "faux" ? turnRuntime.model?.id ?? "faux" : modelRefParts.slice(1).join("/") || "unknown",
+      thinking: thinkingLevel ?? (turnRuntime.kind === "faux" ? "off" : "default"),
     },
     context: {
       resume_chars: resumeChars,
@@ -247,17 +297,7 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
     input: { chars: userMessage.length, attachments: images?.length ?? 0 },
   });
 
-  res.status(200);
-  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
-  res.setHeader("Cache-Control", "no-cache, no-transform");
-  res.setHeader("X-Accel-Buffering", "no");
-  res.flushHeaders();
-
-  const controller = new AbortController();
-  // Node 22 在 res.end() 正常结束后也会触发 close，仅未写完时视为客户端断开。
-  res.on("close", () => {
-    if (!res.writableFinished) controller.abort();
-  });
+  const controller = beginNdjsonStream(res);
 
   const outcome = await runChat(
     {
@@ -280,7 +320,7 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
   );
   const clientAborted = controller.signal.aborted;
   res.end();
-  if (requestedRef) {
+  if (requestedRef && modelRef) {
     if (outcome.failed) noteRoutingFailure(modelRef);
     else noteRoutingSuccess(sessionId ?? undefined, modelRef);
   }
@@ -355,47 +395,37 @@ async function handleTask(req: express.Request, res: express.Response): Promise<
     res.status(400).json({ type: "error", message: "input 不能为空" });
     return;
   }
-  const modelRef = typeof req.body?.model === "string" && req.body.model.trim() ? req.body.model.trim() : undefined;
-  let taskModelRef = modelRef;
-  let requestedTaskRef: string | undefined;
-  if (taskModelRef?.startsWith("group/")) {
-    const memberRef = await resolveGroupRef(res, taskModelRef);
-    if (!memberRef) return;
-    requestedTaskRef = taskModelRef;
-    taskModelRef = memberRef;
-  }
-  const images = parseImages(req.body?.images);
-  const { systemPrompt, message } = buildTaskPrompts(task, {
-    ...inputPayload,
-    has_images: Boolean(images?.length),
-  });
-
-  res.status(200);
-  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
-  res.setHeader("Cache-Control", "no-cache, no-transform");
-  res.setHeader("X-Accel-Buffering", "no");
-  res.flushHeaders();
-
-  const controller = new AbortController();
-  res.on("close", () => {
-    if (!res.writableFinished) controller.abort();
-  });
-
+  // 快照本轮 runtime，避免目录热更新在 await 间隙替换全局实例导致 BYOK 注册丢失。
   const turnRuntime = runtime;
-  let taskSawError = false;
-  await runTask(
-    { task, message, systemPrompt, config, runtime: turnRuntime, modelRef: taskModelRef, images },
-    (event) => {
-      if (event.type === "error") taskSawError = true;
-      sendEvent(res, event);
-    },
-    controller.signal,
-  );
-  if (requestedTaskRef && taskModelRef) {
-    if (taskSawError) noteRoutingFailure(taskModelRef);
-    else noteRoutingSuccess(undefined, taskModelRef);
+  const resolvedModel = await resolveTurnModel(turnRuntime, req, res);
+  if (!resolvedModel) return;
+  const { modelRef: taskModelRef, requestedRef: requestedTaskRef, releaseByokLease } = resolvedModel;
+  try {
+    const images = parseImages(req.body?.images);
+    const { systemPrompt, message } = buildTaskPrompts(task, {
+      ...inputPayload,
+      has_images: Boolean(images?.length),
+    });
+
+    const controller = beginNdjsonStream(res);
+
+    let taskSawError = false;
+    await runTask(
+      { task, message, systemPrompt, config, runtime: turnRuntime, modelRef: taskModelRef, images },
+      (event) => {
+        if (event.type === "error") taskSawError = true;
+        sendEvent(res, event);
+      },
+      controller.signal,
+    );
+    if (requestedTaskRef && taskModelRef) {
+      if (taskSawError) noteRoutingFailure(taskModelRef);
+      else noteRoutingSuccess(undefined, taskModelRef);
+    }
+    res.end();
+  } finally {
+    releaseByokLease();
   }
-  res.end();
 }
 
 app.post("/v1/task", (req, res) => void runHandler("task", res, () => handleTask(req, res)));

@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
 from copy import deepcopy
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -17,11 +16,10 @@ from app.core.database import SessionLocal
 from app.core.exceptions import AppException
 from app.core.resume_schema import schema_compact
 from app.models.ai_chat import AiChatMessage, AiChatSession
-from app.models.ai_task import AiTask
 from app.models.resume import Resume
 from app.models.user import User
 from app.schemas.ai_chat import AiChatMessageOut
-from app.services.ai.token_usage import build_token_usage
+from app.services.ai.token_usage import estimate_tokens
 from app.services.ai_chat.changes import (
     _claim_pending_message,
     effective_pending_snapshot,
@@ -45,6 +43,15 @@ from app.services.ai_chat.common import (
     _message_out,
     _signed_attachments,
 )
+from app.services.ai_chat.compaction import (
+    BASE_OVERHEAD_FLOOR_TOKENS,
+    CompactionBudget,
+    compact_chat_context_sync,
+    compute_compaction_budget,
+    plan_sync_compaction,
+    resolve_context_message_limit,
+    select_context_history,
+)
 from app.services.ai_chat.sessions import (
     _AUTO_SESSION_TITLE_LENGTH,
     _CHAT_SEARCH_KEYWORD_LENGTH,
@@ -64,12 +71,12 @@ from app.services.ai_chat.sessions import (
     set_chat_session_pinned,
 )
 from app.services.ai_config_service import (
+    capability_context_window,
     capability_supports_images,
     get_catalog_capabilities,
     resolve_chat_ai_config,
 )
-from app.services.ai_service_client import ai_service_chat_events, ai_service_task_result
-from app.services.ai_task_service import create_ai_task, finish_ai_task
+from app.services.ai_service_client import ai_service_chat_events
 from app.services.flow_points_service import precheck_flow_points
 from app.services.resume_normalization import localize_ai_text, strip_thinking_text
 from app.services.storage.storage_service import (
@@ -79,9 +86,6 @@ from app.services.storage.storage_service import (
 from app.services.user_ai_service import audit_chat_use, build_skills_payload, resolve_model_override
 
 logger = logging.getLogger(__name__)
-
-# 单次摘要压缩最多并入的消息条数：更早的留给下一轮增量压缩，避免 token 爆炸。
-_COMPACT_MAX_MESSAGES = 200
 
 
 def _sanitize_attachments(db: Session, user_id: int, attachments: list[Any] | None) -> list[dict[str, Any]]:
@@ -289,22 +293,42 @@ def build_ai_service_context(
     limit: int | None = None,
     summary: str | None = None,
     summary_message_id: int | None = None,
+    before_id: int | None = None,
     session_id: int | None = None,
+    context_window: int | None = None,
+    base_tokens: int | None = None,
+    budget: CompactionBudget | None = None,
 ) -> dict[str, Any]:
     """Build the context block injected into the AI service prompt.
 
-    Mirrors the shape FastAPI reads from MySQL: resume snapshot, the recent chat
-    history (capped at ``settings.ai_service_context_messages``) and the
-    outstanding pending-change summary + localized draft diff.
+    Mirrors the shape FastAPI reads from MySQL: resume snapshot, all uncompacted
+    history (guarded by ``hard_limit_tokens``, never dropping head messages before
+    compaction), and the outstanding pending-change summary + localized draft diff.
     """
     context_limit = limit or max(1, min(int(settings.ai_service_context_messages or 12), 40))
+    resume_data = resume.resume_data or {}
+    effective_budget = budget or compute_compaction_budget(
+        context_limit,
+        context_window=context_window,
+        base_tokens=(
+            base_tokens
+            if base_tokens is not None
+            else BASE_OVERHEAD_FLOOR_TOKENS + estimate_tokens(resume_data) + estimate_tokens(summary or "")
+        ),
+    )
+    list_kwargs: dict[str, Any] = {
+        "limit": max(effective_budget.trigger_messages + 40, 80),
+        "after_id": summary_message_id,
+        "session_id": session_id,
+        "sign_attachments": False,
+    }
+    if before_id is not None:
+        list_kwargs["before_id"] = before_id
     history = list_chat_messages(
         db,
         user.id,
         resume.id,
-        limit=context_limit + 8,
-        after_id=summary_message_id,
-        session_id=session_id,
+        **list_kwargs,
     )
     pending_filters = [
         AiChatMessage.user_id == user.id,
@@ -320,7 +344,6 @@ def build_ai_service_context(
         .where(*pending_filters)
         .order_by(AiChatMessage.id.desc())
     )
-    resume_data = resume.resume_data or {}
 
     pending_payload: dict[str, Any] = {"exists": False, "message_id": None, "summary": []}
     if pending_change is not None:
@@ -343,135 +366,33 @@ def build_ai_service_context(
             "data": resume_data,
         },
         "context_summary": summary or "",
-        "history": [{"role": item.role, "content": item.content} for item in history[-context_limit:]],
+        "history": select_context_history(history, effective_budget),
         # 字段清单（一行一个模块）由 core/resume_schema.py 单一维护，比整份契约省一个数量级。
         "resume_fields": schema_compact(),
         "pending_change": pending_payload,
     }
 
 
-def _context_message_limit(model_config) -> int:
-    """对话历史注入条数：跟随所选模型策略，未选时回退全局默认（夹在 1..40）。"""
-    configured = model_config.context_messages if model_config else None
-    return max(1, min(int(configured or settings.ai_service_context_messages or 12), 40))
-
-
-async def _compact_chat_context(session_id: int, context_limit: int, model_ref: str | None) -> None:
-    """后台滚动摘要压缩：把窗口外的旧消息增量并进会话摘要。
-
-    在回合结束后的后台任务里运行（asyncio.create_task，fire-and-forget），自开
-    DB 会话；任何失败只落 failed 任务行供观察，绝不影响用户的对话回合。摘要是
-    平台成本：chat_summary 任务行只记 token，不向用户结算积分。
-    """
-    db = SessionLocal()
-    try:
-        session = db.get(AiChatSession, session_id)
-        if not session:
-            return
-        after = session.summary_message_id or 0
-        # desc 取「窗口 + 待压缩上限」条；最新 context_limit 条保留原文，其余是候选。
-        rows = list(
-            db.scalars(
-                select(AiChatMessage)
-                .where(AiChatMessage.session_id == session.id, AiChatMessage.id > after)
-                .order_by(AiChatMessage.id.desc())
-                .limit(context_limit + _COMPACT_MAX_MESSAGES)
-            )
-        )
-        if len(rows) <= context_limit:
-            return
-        # 升序取最旧的至多 _COMPACT_MAX_MESSAGES 条；更早的下一轮继续，不会丢消息。
-        to_compact = list(reversed(rows[context_limit:]))[:_COMPACT_MAX_MESSAGES]
-        new_upto = to_compact[-1].id
-        payload_messages = [{"role": item.role, "content": item.content or ""} for item in to_compact]
-
-        task = create_ai_task(
-            db,
-            session.user_id,
-            "chat_summary",
-            resume_id=session.resume_id,
-            model_name=model_ref or None,
-            input_data={"model": model_ref or "", "messages": len(payload_messages)},
-        )
-        task_id = task.id
-        previous_summary = session.context_summary or ""
-        # 释放 DB 连接：避免摘要压缩等待 LLM 期间占用连接池。
-        db.rollback()
+async def _resolve_turn_context_window(
+    model_config,
+    model_override: dict[str, Any] | None = None,
+) -> int | None:
+    """解析本轮模型的上下文窗口（BYOK 优先读用户配置，平台模型读目录缓存）。"""
+    if model_override:
+        raw = model_override.get("context_window")
         try:
-            data, usage = await ai_service_task_result(
-                "chat_summary",
-                {"previous_summary": previous_summary, "messages": payload_messages},
-                model_ref=model_ref,
-            )
-        except Exception as exc:
-            logger.warning("chat summary compaction failed: %s", exc)
-            refreshed_task = (db.get(AiTask, task_id) if task_id is not None else None) or task
-            finish_ai_task(db, refreshed_task, "failed", error_message=str(exc)[:4000])
-            return
-
-        session = db.get(AiChatSession, session_id) or session
-        task = (db.get(AiTask, task_id) if task_id is not None else None) or task
-        if not session or not task:
-            return
-
-        token_usage = build_token_usage(
-            sum(int(entry.get("input_tokens") or 0) for entry in usage),
-            sum(int(entry.get("output_tokens") or 0) for entry in usage),
-            estimated=False,
-        )
-        summary_text = str((data or {}).get("summary") or "").strip()
-        # 即使摘要为空也推进 watermark：避免同一段消息被反复压缩成空摘要。
-        session.context_summary = summary_text or None
-        session.summary_message_id = new_upto
-        db.add(session)
-        db.commit()
-        finish_ai_task(
-            db,
-            task,
-            "success",
-            output_data={"source": "chat_summary", "covered_message_id": new_upto, "messages": len(payload_messages)},
-            token_usage=token_usage,
-            settle=False,
-        )
+            value = int(raw) if raw is not None else 0
+        except (TypeError, ValueError):
+            return None
+        return value if value > 0 else None
+    model_ref = getattr(model_config, "model_ref", None) if model_config else None
+    if not model_ref:
+        return None
+    try:
+        capabilities = await get_catalog_capabilities()
     except Exception:
-        db.rollback()
-        logger.exception("chat summary compaction crashed")
-    finally:
-        db.close()
-
-
-def _schedule_chat_summary(db: Session, session: AiChatSession, context_limit: int, model_ref: str | None) -> None:
-    """窗口外积压超过阈值时，安排一次后台摘要压缩（fire-and-forget）。"""
-    after = session.summary_message_id or 0
-    pending_count = db.scalar(
-        select(func.count())
-        .select_from(AiChatMessage)
-        .where(AiChatMessage.session_id == session.id, AiChatMessage.id > after)
-    ) or 0
-    if pending_count > context_limit + 8:
-        _spawn_background(_compact_chat_context(session.id, context_limit, model_ref))
-
-
-# asyncio 只对任务持有弱引用：不自己存一份，任务可能在跑完前被 GC 回收，
-# 摘要就会偶发不执行。这里同时兜住异常，避免出现 "Task exception was never
-# retrieved" 的静默失败。
-_BACKGROUND_TASKS: set[asyncio.Task] = set()
-
-
-def _spawn_background(coro) -> asyncio.Task:
-    task = asyncio.create_task(coro)
-    _BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_release_background_task)
-    return task
-
-
-def _release_background_task(task: asyncio.Task) -> None:
-    _BACKGROUND_TASKS.discard(task)
-    if task.cancelled():
-        return
-    error = task.exception()
-    if error is not None:
-        logger.warning("后台摘要任务失败", exc_info=error)
+        return None
+    return capability_context_window(capabilities, model_ref)
 
 
 def _resolve_turn_model_config(db: Session, user: User, model_config_id: int | None):
@@ -549,7 +470,46 @@ async def _stream_ai_service_reply(
     restored_message_id: int | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """代理单轮对话流并在 result 事件时落库助手消息（发送与重新生成共用）。"""
-    context_limit = _context_message_limit(model_config)
+    context_limit = resolve_context_message_limit(model_config)
+    model_ref_str = model_config.model_ref if model_config else None
+    turn_id = getattr(user_message, "id", None)
+    context_window = await _resolve_turn_context_window(model_config, model_override)
+    static_base_tokens = (
+        BASE_OVERHEAD_FLOOR_TOKENS
+        + estimate_tokens(getattr(resume, "resume_data", None) or {})
+        + estimate_tokens(skills or [])
+    )
+    budget = compute_compaction_budget(
+        context_limit,
+        context_window=context_window,
+        base_tokens=static_base_tokens + estimate_tokens(getattr(session, "context_summary", None) or ""),
+    )
+    # 超过阈值时在调对话模型前同步整理记忆；任何失败或超时都静默降级按硬顶继续回答。
+    compacted = False
+    try:
+        initial_plan = plan_sync_compaction(db, session, budget, before_id=turn_id)
+        if initial_plan[1]:
+            yield {"type": "phase", "phase": "compacting", "text": "正在整理对话记忆"}
+            compacted = await compact_chat_context_sync(
+                db,
+                session,
+                budget,
+                model_ref=model_ref_str,
+                model_override=model_override,
+                before_id=turn_id,
+                initial_plan=initial_plan,
+            )
+    except Exception:
+        logger.warning("同步对话压缩异常，降级使用现有历史", exc_info=True)
+
+    if compacted:
+        # 压缩产出新摘要后重算本轮硬顶，防止小窗口模型未扣除新摘要 token 开销。
+        budget = compute_compaction_budget(
+            context_limit,
+            context_window=context_window,
+            base_tokens=static_base_tokens + estimate_tokens(getattr(session, "context_summary", None) or ""),
+        )
+
     context = build_ai_service_context(
         db,
         user,
@@ -557,7 +517,9 @@ async def _stream_ai_service_reply(
         limit=context_limit,
         summary=session.context_summary,
         summary_message_id=session.summary_message_id,
+        before_id=turn_id,
         session_id=session.id,
+        budget=budget,
     )
     text_parts: list[str] = []
     # 转发前按归属再收一次，防止历史消息残留未校验的 object_name。
@@ -567,8 +529,6 @@ async def _stream_ai_service_reply(
         if isinstance(item.get("object_name"), str) and item["object_name"]
     ]
     allowed_attachment_names = owned_object_names(db, user.id, attachment_names)
-    model_ref_str = model_config.model_ref if model_config else None
-    turn_id = getattr(user_message, "id", None)
     session_id_val = getattr(session, "id", None)
     user_content = user_message.content or ""
     user_attachments = list(user_message.attachments or [])
@@ -655,17 +615,6 @@ async def _stream_ai_service_reply(
                         pending_info_fragments=pending_info_fragments,
                         **extra_save_kwargs,
                     )
-                # 窗口外积压够了就在后台压缩成滚动摘要（下轮生效），不阻塞本回合。
-                # 计数失败只丢一次调度，不能把已收完的回复变成 error 事件。
-                try:
-                    _schedule_chat_summary(
-                        db,
-                        session,
-                        context_limit,
-                        model_config.model_ref if model_config else None,
-                    )
-                except Exception:
-                    logger.warning("schedule chat summary failed", exc_info=True)
                 result_data: dict[str, Any] = {
                     "assistant_message": assistant.model_dump(mode="json"),
                     "user_message_id": getattr(user_message, "id", None),

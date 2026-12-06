@@ -162,7 +162,7 @@ vitaflow/
 | 服务 | 作用 |
 |---|---|
 | `ai_service_client.py` | 到 ai-service 的 HTTP 客户端：`/v1/chat` 与 `/v1/task`，解析 NDJSON 流并转成 SSE/回调；统一注入 `AI_SERVICE_TOKEN` |
-| `ai_chat_service.py` / `ai_chat/` | AI 对话编排与子包：主模块管流式回合、上下文构造与滚动摘要，`ai_chat/` 子包按 `common`、`sessions`、`changes` 拆分会话管理、工具校验、增量合并与变更决策 |
+| `ai_chat_service.py` / `ai_chat/` | AI 对话编排与子包：主模块管流式回合与上下文编排，`ai_chat/` 子包按 `common`、`sessions`、`changes`、`compaction` 拆分会话管理、工具校验、增量合并、变更决策与同步滚动摘要压缩 |
 | `ai_task_service.py` | 一次性任务（生成简历、导入解析、摘要压缩）的调用与结果落库 |
 | `ai_config_service.py` | `ai_model_configs` 业务策略 CRUD，与 ai-service 模型目录做 `model_ref` 关联 |
 | `flow_points_service.py` | 积分账户、扣减、发放、流水、兑换码核销 |
@@ -295,10 +295,10 @@ createAgentSession({ cwd, sessionManager: SessionManager.inMemory(cwd), resource
 - 代价：上下文必须每轮由 FastAPI 注入。`build_ai_service_context()` 下发：
   - `resume`：`id` / `title` / `data`（简历全文，模型直接看，不再需要「先读一遍」）
   - `resume_fields`：`schema_compact()` 的一行一模块字段清单
-  - `context_summary`：滚动压缩摘要（超出窗口的旧消息）
-  - `history`：最近 N 条消息（N 取模型定价行 `context_messages`，夹在 1..40）
+  - `context_summary`：4 栏结构化滚动压缩摘要（超出预算的旧消息）
+  - `history`：watermark 之后未压缩的历史消息（触发前全量发送不踢头，自动排除当前提问；单条超 2,500 tokens 头尾截断，总长受硬顶保护）
   - `pending_change`：是否存在待确认变更及其摘要
-- 长对话压缩：回合结束后 `asyncio.create_task` 起后台任务，调 `/v1/task` 的 `chat_summary` 增量合并旧消息进 `ai_chat_sessions.context_summary`（配套 `summary_message_id` 记覆盖到哪条）。
+- 长对话压缩：发消息前同步检查未压缩历史是否超过 Token 阈值（默认 12,000 tokens，小窗口模型动态收紧）或条数护栏（`context_messages + 12`）；触发时先推 `phase: "正在整理对话记忆"`，调 `/v1/task` 的 `chat_summary`（20s 总墙钟超时保护，正序分批保留最新 ~4,000 tokens 原文，BYOK 自动沿用自带模型）将老消息增量合并进 `ai_chat_sessions.context_summary` 与 `summary_message_id`（CAS 防覆盖、空摘要不抹旧记忆）；压缩失败自动降级按硬顶截断继续回答。
 
 ### 7.4 事件协议（Node → NDJSON → FastAPI → 浏览器）
 
@@ -377,7 +377,7 @@ Key 通过环境变量注入（如 `DEEPSEEK_API_KEY`），`models.json` 里只�
 设置页 /workspace/settings（多配置列表 + 内联编辑区 + 推理强度 + 技能包导入 + 密钥与隐私卡）
   → FastAPI /api/user-ai/*（Fernet 密文落库、只回掩码、SSRF 两级校验、日志脱敏、审计）
   → 对话时 _resolve_user_ai(db, user_id, user_model_id) 解析 override + 启用技能 + 独立 session 写使用审计
-  → ai_service_client 在 /v1/chat payload 附带 model_override（含 reasoning_effort）/ skills
+  → ai_service_client 在 /v1/chat（及同步摘要 /v1/task）payload 附带 model_override（含 reasoning_effort）/ skills
   → ai-service registerByokModel() 动态注册临时 provider（id = owner + 配置哈希 + 推理强度）
   → createAgentSession(thinkingLevel=...) → 兼容端点收到 reasoning_effort
   → buildContextPrompt(options.skills) 把技能偏好放在字段结构之后、简历之前
@@ -572,12 +572,12 @@ docker compose --profile full up -d --build
 
 | 项 | 位置 | 说明 |
 |---|---|---|
-| 大文件持续收敛 | `ResumeEditor.vue`、`ai_chat_service.py` | `Admin.vue` 已面板化，`api/admin/` 与 `api/ai/` 已按域拆包，`ai_chat_service.py` 已拆出 `services/ai_chat/` 子包（主入口仍较长，后续继续按需拆分上下文/摘要压缩），`ResumeEditor.vue` 已拆出样式/模板抽屉、头部 `ResumeEditorHeader.vue`、布局 `useEditorPanelLayout.ts` 与自动保存 `useResumeAutoSave.ts` |
+| 大文件持续收敛 | `ResumeEditor.vue`、`ai_chat_service.py` | `Admin.vue` 已面板化，`api/admin/` 与 `api/ai/` 已按域拆包，`ai_chat_service.py` 已拆出 `services/ai_chat/` 子包（`common` / `sessions` / `changes` / `compaction`，主入口后续按需继续收敛），`ResumeEditor.vue` 已拆出样式/模板抽屉、头部 `ResumeEditorHeader.vue`、布局 `useEditorPanelLayout.ts` 与自动保存 `useResumeAutoSave.ts` |
 | thinking 逐 token 穿两跳 | `agent.ts` → NDJSON → FastAPI → 浏览器 | 每次 1–3 字符，一次响应上百条，每条都要一次 `JSON.parse` + `res.write` + 前端状态更新。建议 Node 侧 80–120ms 节流合并；同时 `res.write` 未处理背压（未监听 `drain`） |
 | 工具回调往返 | 每个工具一次跨进程 HTTP | 一轮可能 3 次往返。优化方向：上下文里预置 section 只读快照，减少跨进程往返 |
 | 计费收尾仍阻塞 | `server.ts` 在 `res.end()` 后 `await reportUsage` | 注释写 fire-and-forget，实际占住请求收尾；FastAPI 慢时会拖长 Node 连接生命周期 |
 | 静态共享令牌 | `AI_SERVICE_TOKEN` | §14 决策 1 已列为开放问题。当前「内网 + 无 shell 工具 + Python 侧兜底校验」下风险可控；升级方向是短时签名（时间戳 + HMAC） |
-| BYOK 未覆盖一次性任务 | `api/ai/`、`api/resumes.py` | 自定义模型目前只作用于 Agent 对话；生成/导入任务仍走平台模型。扩展时需同步改造各处 `precheck_flow_points` / `settle_task_flow_points`，否则会出现「用用户 Key 却扣平台积分」 |
+| BYOK 未覆盖生成/导入任务 | `api/ai/`、`api/resumes.py` | 自定义模型目前覆盖 Agent 对话及其同步摘要压缩（`chat_summary`）；生成/导入任务仍走平台模型。扩展时需同步改造各处 `precheck_flow_points` / `settle_task_flow_points`，否则会出现「用用户 Key 却扣平台积分」 |
 | `ui/input` 等旧控件 | `components/ui/` | 本轮已把 Input/Textarea 从 12px 收敛到 8px 控件档；`Select` 的 ghost 类、`ConfirmDialog` 里的 `rounded-xl` 按钮等仍有零散发散，遇到即按 §1 圆角阶梯校准 |
 | 原子信息落点靠约定 | `FRAGMENT_KINDS.preset_type` / `info_fragment_service.py` | 落到 `custom_sections` 的分类靠 `preset_type` 字符串匹配模块；新增分类忘配（或写错）preset 时不会报错，只会退化成独立的「自定义」模块。新增分类时按 [`data/resume-schema.md`](./data/resume-schema.md) §6.1 表逐项核对 |
 | 简历字段表与实际表单仍有漂移风险 | `resume_schema.py` ↔ `SectionListForm.vue` | 字段表是契约，但前端条目默认字段是手写的 `Object.assign`。新增字段后若忘了改表单，新字段不会出现在编辑器里（数据仍在）。已有 `ResumeSchemaTest` 守住后端，尚无跨端一致性测试 |

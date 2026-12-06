@@ -94,7 +94,7 @@ class AiServiceContextBuildTest(unittest.TestCase):
             {"basics": {"title": "高级后端工程师"}},
         )
 
-    def test_context_clips_history_to_limit(self) -> None:
+    def test_context_keeps_uncompacted_history_without_dropping_head_and_forwards_before_id(self) -> None:
         resume = self._resume()
         history = self._history(
             ("user", "第一轮"),
@@ -103,15 +103,16 @@ class AiServiceContextBuildTest(unittest.TestCase):
             ("assistant", "回复二"),
             ("user", "第三轮"),
         )
-        with patch("app.services.ai_chat_service.list_chat_messages", return_value=history):
+        with patch("app.services.ai_chat_service.list_chat_messages", return_value=history) as mock_list:
             context = build_ai_service_context(
-                _DbStub(pending=None), SimpleNamespace(id=1), resume, limit=2
+                _DbStub(pending=None), SimpleNamespace(id=1), resume, limit=2, before_id=50
             )
 
-        # Only the two most recent history entries are injected.
-        self.assertEqual(len(context["history"]), 2)
-        self.assertEqual(context["history"][0], {"role": "assistant", "content": "回复二"})
-        self.assertEqual(context["history"][1], {"role": "user", "content": "第三轮"})
+        # 未超硬顶时不踢头，避免触发压缩前出现记忆盲区；并透传 before_id 排除当前提问。
+        self.assertEqual(len(context["history"]), 5)
+        self.assertEqual(context["history"][0], {"role": "user", "content": "第一轮"})
+        self.assertEqual(context["history"][-1], {"role": "user", "content": "第三轮"})
+        self.assertEqual(mock_list.call_args.kwargs.get("before_id"), 50)
 
     def test_pending_change_context_includes_rebased_draft_diff_and_omits_when_fully_overridden(self) -> None:
         """待确认暂存下发局部 draft_diff；期间手改后自动 rebase，全撞车归零则不下发。"""

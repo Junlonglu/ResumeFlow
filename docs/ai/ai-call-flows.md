@@ -14,7 +14,7 @@
   ▼
 backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :8300)
   ├─ 鉴权 / 积分预检 / 任务落库         ──▶    ├─ /v1/chat   对话（流式 NDJSON）
-  ├─ 转发请求 ai_service_client.py     ──▶    ├─ /v1/task   一次性任务（生成/导入）
+  ├─ 转发请求 ai_service_client.py     ──▶    ├─ /v1/task   一次性任务（生成/导入/摘要）
   ├─ 工具回调校验端点 /service/tool/*   ◀──    ├─ /v1/catalog 模型目录 CRUD（routes/catalog.ts）
   ├─ 计费上报端点 /ai/service/usage    ◀──     ├─ /v1/contracts 参数契约（启动自检用）
   └─ 结算 Flow Points（MySQL + Redis）          └─ /health     存活探针
@@ -28,7 +28,7 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
 |---|---|---|---|
 | 模型目录（provider/baseUrl/apiKey/模型列表） | `ai-service/.pi-agent/models.json`（volume 挂载） | 管理后台「服务商接入」经 backend 代理 CRUD | 纯 UI CRUD：frontend `AiCatalogPanel.vue`（列表容器 + 一次只开一张的展开控制）/ `AiProviderCard.vue`（摘要行 + 展开成表单）→ backend `admin/ai_configs.py` 的 `/admin/ai-catalog/*` → `call_catalog`（`ai_service_client.py`）→ ai-service `/v1/catalog*`（`src/routes/catalog.ts`），写后 `rebuildRuntime()` 热生效，无需重启；一次保存只发一条写请求：provider 的 POST/PUT 带 `models { added, removed, patches }`，ai-service 在同一个 `mutateCatalog` 里改资料→加新 id→删取消勾选的；拉上游列表走 `POST /v1/catalog/remote-models`，用卡片里填的地址与密钥，不要求先保存；返回的每个模型都带 models.dev 的上下文窗口/最大输出/输入模态，卡片据此自动填好资料 |
 | 模型定价（每个 ref 的价格、是否上架、谁是默认、上下文条数） | MySQL `ai_model_configs` 表 | 管理后台「模型定价」 | `AiModelConfig`（`backend/app/models/ai_config.py`），**`model_ref` 唯一**（0041 迁移），一个目录模型一行；表由 `GET/PUT /admin/model-pricing`（`admin/ai_configs.py`）整表读写，目录里有几个模型就有几行，未定价的按兜底价；运行时快照由 `get_active_ai_config`（`ai_config_service.py`）读取，Redis 缓存 |
-| 历史注入条数（`context_messages`） | 同上表，每行一个值（1..40） | 管理后台「模型定价」→ 行尾 `›` → 更多 | `_context_message_limit()`（`ai_chat_service.py`）先读所选模型的 `context_messages`，没配回落 `AI_SERVICE_CONTEXT_MESSAGES`（默认 12，只有 env、无界面）；**它同时是滚动摘要的窗口**：未压缩消息超过 `limit + 8` 就触发 `_compact_chat_context`。注意保存整表会把值写死到每行，之后改 env 只影响新出现的模型行（前端初始值取 `defaults.context_messages`） |
+| 历史注入条数（`context_messages`） | 同上表，每行一个值（1..40） | 管理后台「模型定价」→ 行尾 `›` → 更多 | `resolve_context_message_limit()`（`ai_chat/compaction.py`）先读所选模型的 `context_messages`，没配回落 `AI_SERVICE_CONTEXT_MESSAGES`（默认 12，只有 env、无界面）；**它与 Token 预算共同作为同步压缩护栏**：发消息前若未压缩历史超过 `12,000 tokens`（小窗口模型自动收紧）或超过 `limit + 12` 条，即触发 `compact_chat_context_sync`（保留最新约 `4,000 tokens` 且不超过 `limit` 条原文，触发前不踢头）。注意保存整表会把值写死到每行，之后改 env 只影响新出现的模型行（前端初始值取 `defaults.context_messages`） |
 | 计费规则（每功能兜底价） | MySQL `flow_point_rules` 表 | 管理后台「积分规则」 | 兜底价：生成 100 点/次、导入 50 点/次、对话 5 点/次+百万 token 费率（`DEFAULT_POINT_RULES`，`flow_points_service.py`） |
 | Provider 模式 | 环境变量 `PI_PROVIDER`（faux/real） | 根目录 .env → docker compose 注入 | faux=本地确定性演示模型（`src/faux.ts`）；real=从 models.json 加载真实模型（`src/real.ts`） |
 
@@ -55,7 +55,8 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
 
 1. 路由 `resume_chat_send_stream`（`api/ai/chat.py`）→ `stream_ai_service_chat`（`ai_chat_service.py`）：
    - `get_or_create_chat_session` 建/取会话，用户消息落库（`ai_chat_messages` 表）
-   - `build_ai_service_context` 拼装简历上下文摘要（`_resume_intent_summary`）
+   - `plan_sync_compaction` / `compact_chat_context_sync`（`ai_chat/compaction.py`）在超预算时先推送 `phase: "compacting"` 并同步增量压缩旧历史
+   - `build_ai_service_context` 拼装简历全文、字段清单、结构化摘要、未压缩历史与待确认变更快照
    - `_resolve_turn_model_config` 选本轮模型（用户可从「助手可选」策略中挑，缺省用启用策略）
    - `_reject_turn_images` 多模态守卫：模型目录标记不含 image 的策略收到图片直接拒
    - `_precheck_turn_points` 按 points_per_call 预检余额（402 拒绝）
@@ -160,4 +161,4 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
 | `POST/PUT/DELETE /v1/catalog/providers[/:key][/models/:id]` | `src/routes/catalog.ts` | 目录 CRUD，写后热重建 runtime |
 | `POST /v1/catalog/remote-models` · `POST /v1/byok/remote-models` | `src/routes/catalog.ts` | 拉上游模型列表：后台通道 / 用户 BYOK 通道 |
 | `POST /v1/chat` | `src/server.ts` | 对话（NDJSON 流式），结束异步 reportUsage |
-| `POST /v1/task` | `src/server.ts` | 一次性任务 generate_resume / import_resume，usage 随 result 事件返回 |
+| `POST /v1/task` | `src/server.ts` | 一次性任务 `generate_resume` / `import_resume` / `chat_summary`（支持 BYOK `model_override`），usage 随 result 事件返回 |

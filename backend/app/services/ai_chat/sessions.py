@@ -246,17 +246,21 @@ def list_chat_messages(
     resume_id: int,
     limit: int = 80,
     after_id: int | None = None,
+    before_id: int | None = None,
     session_id: int | None = None,
     resume: Any | None = None,
+    sign_attachments: bool = True,
 ) -> list[AiChatMessageOut]:
     session = get_or_create_chat_session(db, user_id, resume_id, session_id)
     query = select(AiChatMessage).where(AiChatMessage.session_id == session.id, AiChatMessage.user_id == user_id)
     if after_id is not None:
         query = query.where(AiChatMessage.id > after_id)
+    if before_id is not None:
+        query = query.where(AiChatMessage.id < before_id)
     messages = list(db.scalars(query.order_by(AiChatMessage.id.desc()).limit(limit)))
     ordered = list(reversed(messages))
     if resume is None:
-        return [_message_out(message) for message in ordered]
+        return [_message_out(message, sign_attachments=sign_attachments) for message in ordered]
 
     from app.services.ai_chat.changes import effective_pending_snapshot
     from app.services.ai_chat.common import ACTION_PENDING

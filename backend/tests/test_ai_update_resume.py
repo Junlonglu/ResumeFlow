@@ -632,7 +632,6 @@ class PendingStackingLifecycleDbTest(unittest.TestCase):
                 with (
                     patch("app.services.ai_chat_service._prepare_turn_model", new=AsyncMock(return_value=(None, None, [], None))),
                     patch("app.services.ai_chat_service.ai_service_chat_events", side_effect=fake_ai_events),
-                    patch("app.services.ai_chat_service._schedule_chat_summary"),
                 ):
                     return [e async for e in _regenerate_turn(db, user, resume, u2.id, override_content="为什么这么改？", session_id=session.id)]
 

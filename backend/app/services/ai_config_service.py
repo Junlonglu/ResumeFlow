@@ -294,6 +294,19 @@ def capability_supports_images(capabilities: dict[str, dict[str, Any]], model_re
     return bool(entry.get("multimodal"))
 
 
+def capability_context_window(capabilities: dict[str, dict[str, Any]], model_ref: str | None) -> int | None:
+    """读取模型（或路由组最小成员）的上下文窗口大小，未知时返回 None。"""
+    entry = capabilities.get((model_ref or "").strip())
+    if not isinstance(entry, dict):
+        return None
+    raw = entry.get("context_window")
+    try:
+        value = int(raw) if raw is not None else 0
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
 def resolve_multimodal_import_config(db: Session, active_config: AiRuntimeConfig) -> AiRuntimeConfig | None:
     """为图片/扫描件 PDF 导入挑选支持多模态识图的平台模型。
 
