@@ -49,7 +49,7 @@ const router = useRouter()
 const store = useResumeStore()
 const chatStore = useChatStore()
 const user = useUserStore()
-const { flushSave } = useWorkspaceBridge()
+const { flushSave, openAgent } = useWorkspaceBridge()
 const { drawerOpen, closeDrawer } = useWorkspaceDrawer()
 const { openCreate } = useWorkspaceCreate()
 
@@ -252,9 +252,24 @@ onUnmounted(() => {
 })
 
 async function expandActive(resumeId: number) {
-  setExpanded(resumeId, true)
   if (!chatStore.isLoaded(resumeId)) await chatStore.fetchSessions(resumeId).catch(() => undefined)
+  // 空简历不自动展开，避免侧栏在新建简历后凭空露出一截空抽屉；有对话再自动展开。
+  if (activeId.value === resumeId && chatStore.sessions(resumeId).length > 0) setExpanded(resumeId, true)
 }
+
+// 当前简历从「暂无对话」产生第一条会话（发出首条消息或面板内点新对话）时自动展开。
+watch(
+  () => {
+    const id = activeId.value
+    return id ? { id, count: chatStore.sessions(id).length } : null
+  },
+  (next, prev) => {
+    if (!next) return
+    if (prev && prev.id === next.id && prev.count === 0 && next.count > 0) {
+      setExpanded(next.id, true)
+    }
+  },
+)
 
 watch(
   () => route.params.id,
@@ -289,8 +304,20 @@ async function goWorkspaceHome() {
   router.push("/workspace")
 }
 
+async function openEmptyResumeAgent(resumeId: number) {
+  closeDrawer()
+  searchQuery.value = ""
+  if (activeId.value === resumeId) {
+    openAgent()
+    return
+  }
+  await flushSave()
+  router.push(`/workspace/${resumeId}`)
+}
+
 async function openSession(resumeId: number, sessionId: number) {
   if (activeId.value === resumeId && chatStore.activeSessionId(resumeId) === sessionId) {
+    openAgent()
     closeDrawer()
     return
   }
@@ -298,6 +325,7 @@ async function openSession(resumeId: number, sessionId: number) {
   chatStore.setActiveSession(resumeId, sessionId)
   closeDrawer()
   if (activeId.value !== resumeId) router.push(`/workspace/${resumeId}`)
+  else openAgent()
 }
 
 async function newSession(resumeId: number) {
@@ -309,6 +337,7 @@ async function newSession(resumeId: number) {
     setExpanded(resumeId, true)
     closeDrawer()
     if (activeId.value !== resumeId) router.push(`/workspace/${resumeId}`)
+    else openAgent()
   } catch {
     showGlobalToast("新建对话失败，请重试", "error")
   } finally {
@@ -690,6 +719,17 @@ async function commitRename(resumeId: number, sessionId: number) {
             <div class="h-6 w-32 animate-pulse rounded bg-zinc-200/60"></div>
           </div>
 
+          <button
+            v-else-if="!sessionPreviews[item.id]?.list.length"
+            type="button"
+            data-empty-session
+            class="mb-1 flex w-full items-center rounded-md py-1.5 pl-8 pr-2 text-left text-xs leading-5 text-zinc-400 transition-colors hover:bg-zinc-200/40 hover:text-zinc-700"
+            @click="openEmptyResumeAgent(item.id)"
+          >
+            <span>暂无对话，点击开始</span>
+          </button>
+
+          <template v-else>
           <div
             v-for="session in sessionPreviews[item.id]?.list || []"
             :key="session.id"
@@ -772,6 +812,7 @@ async function commitRename(resumeId: number, sessionId: number) {
             <span>{{ sessionPreviews[item.id]?.expanded ? "收起" : "查看更多 (" + sessionPreviews[item.id]?.hidden + ")" }}</span>
             <ChevronDown class="h-3 w-3 shrink-0 transition-transform" :class="sessionPreviews[item.id]?.expanded ? 'rotate-180' : ''" />
           </button>
+          </template>
         </div>
       </div>
 

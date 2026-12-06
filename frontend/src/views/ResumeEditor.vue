@@ -33,6 +33,7 @@ import { errorMessage } from "@/utils/errorText"
 import { newRequestId } from "@/utils/requestId"
 import { takeChatHandoff } from "@/utils/chatHandoff"
 import { applyResumeLanguage, normalizeResumeLanguage } from "@/utils/resumeLocale"
+import { useWorkspaceBridge } from "@/composables/useWorkspaceBridge"
 import { useWorkspaceDrawer } from "@/composables/useWorkspaceDrawer"
 import { useResumeChatStream } from "@/composables/useResumeChatStream"
 import { useChatModels } from "@/composables/useChatModels"
@@ -47,6 +48,7 @@ const props = withDefaults(defineProps<{ resumeId?: number }>(), { resumeId: 0 }
 const route = useRoute()
 const router = useRouter()
 const { openDrawer } = useWorkspaceDrawer()
+const { registerOpenAgent, clearOpenAgent } = useWorkspaceBridge()
 const resumeStore = useResumeStore()
 const chatStore = useChatStore()
 const editor = useEditorStore()
@@ -215,7 +217,18 @@ const sidePanel = ref<SidePanel>("chat")
 
 
 const mainMode = ref<"edit" | "ai">("ai")
-const mobileTab = ref<"edit" | "ai" | "preview">("edit")
+const mobileTab = ref<"edit" | "ai" | "preview">("ai")
+
+function switchToAgent() {
+  mainMode.value = "ai"
+  mobileTab.value = "ai"
+  if (sidePanel.value !== "chat") sidePanel.value = "chat"
+}
+
+function switchToEdit() {
+  mainMode.value = "edit"
+  mobileTab.value = "edit"
+}
 
 // 当前会话：会话列表与选中态都在 chat store 里（侧栏共用），这里只跟随它。
 const activeSessionId = computed(() => chatStore.activeSessionId(resumeId.value))
@@ -248,14 +261,15 @@ const workspaceRef = ref<HTMLElement | null>(null)
 const { isMobile, leftPanelWidth, isWide, startResize } = useEditorPanelLayout({
   workspaceRef,
   onCompactChange: (compact) => {
-    // 紧凑模式下底部分段把 mobileTab 与 mainMode 绑成一套状态，进入时同步一次。
+    // 宽屏切进紧凑模式时，把当前桌面模式同步给底部分段（保留 preview），不反向覆盖 mainMode。
     if (compact && mobileTab.value !== "preview") {
-      mainMode.value = mobileTab.value === "ai" ? "ai" : "edit"
+      mobileTab.value = mainMode.value
     }
   },
 })
 
 onMounted(() => {
+  registerOpenAgent(switchToAgent)
   window.addEventListener("keydown", handleHistoryShortcut)
   document.addEventListener("visibilitychange", refreshPreviewIfDirty)
   getFlowPointSummaryApi().then((data) => (flowPointSummary.value = data)).catch(() => null)
@@ -448,8 +462,7 @@ const {
   chatMessages,
   applyDecision: resolveChatDecision,
   onReviewModeRequested: () => {
-    mainMode.value = "edit"
-    if (isMobile.value) mobileTab.value = "edit"
+    switchToEdit()
   },
   beforePdfPreview: async () => {
     cancelDebouncedSave()
@@ -543,11 +556,13 @@ watch(resumeId, async (newId, oldId) => {
   await flushPendingSave().catch(() => undefined)
   cancelHistoryCommit()
   editor.setCurrentSection("basics")
+  switchToAgent()
   resetChatSession()
   await loadResumeEditor()
 })
 
 onBeforeUnmount(() => {
+  clearOpenAgent(switchToAgent)
   if (applyTimer) clearTimeout(applyTimer)
   cancelHistoryCommit()
   editor.setCurrentSection("basics")
@@ -839,9 +854,7 @@ async function sendInitialPrompt() {
   if ((!text && !attachments.length) || initialPromptSent.value) return
   initialPromptSent.value = true
   if (raw) await router.replace({ path: route.path, query: {} })
-  mainMode.value = "ai"
-  mobileTab.value = "ai"
-  if (sidePanel.value !== "chat") sidePanel.value = "chat"
+  switchToAgent()
   if (!chatLoaded.value) await loadChatMessages()
   if (!aiCapabilityLoaded.value) await loadAiCapability()
   // 首页选过模型就沿用；模型已被停用 / 删除时安静回落到默认项。
@@ -911,7 +924,7 @@ async function sendInitialPrompt() {
             <button
               class="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[13px] transition-colors"
               :class="mainMode === 'edit' ? 'bg-zinc-100 font-medium text-zinc-900' : 'text-zinc-500 hover:bg-wb-hover hover:text-zinc-800'"
-              @click="mainMode = 'edit'"
+              @click="switchToEdit"
             >
               <Edit3 class="h-3.5 w-3.5" />
               <span>内容编辑</span>
@@ -919,7 +932,7 @@ async function sendInitialPrompt() {
             <button
               class="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[13px] transition-colors"
               :class="mainMode === 'ai' ? 'bg-zinc-100 font-medium text-zinc-900' : 'text-zinc-500 hover:bg-wb-hover hover:text-zinc-800'"
-              @click="mainMode = 'ai'; if(sidePanel === 'none') sidePanel = 'chat'"
+              @click="switchToAgent"
             >
               <FlowAgentIcon class="h-3.5 w-3.5" :class="mainMode === 'ai' ? 'text-blue-600' : ''" />
               <span>Flow Agent</span>
@@ -1131,7 +1144,7 @@ async function sendInitialPrompt() {
           type="button"
           class="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md text-xs transition-colors"
           :class="mobileTab === 'edit' ? 'bg-zinc-100 font-semibold text-zinc-900' : 'text-zinc-500 hover:bg-wb-hover hover:text-zinc-800'"
-          @click="mobileTab = 'edit'; mainMode = 'edit'"
+          @click="switchToEdit"
         >
           <Edit3 class="h-3.5 w-3.5" />
           <span>编辑</span>
@@ -1141,7 +1154,7 @@ async function sendInitialPrompt() {
           type="button"
           class="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md text-xs transition-colors"
           :class="mobileTab === 'ai' ? 'bg-zinc-100 font-semibold text-zinc-900' : 'text-zinc-500 hover:bg-wb-hover hover:text-zinc-800'"
-          @click="mobileTab = 'ai'; mainMode = 'ai'; if(sidePanel === 'none') sidePanel = 'chat'"
+          @click="switchToAgent"
         >
           <FlowAgentIcon class="h-3.5 w-3.5" :class="mobileTab === 'ai' ? 'text-blue-600' : ''" />
           <span>Agent</span>

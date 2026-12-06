@@ -2,12 +2,16 @@ import { ref } from "vue"
 import { showGlobalToast } from "@/utils/toast"
 
 /**
- * 工作区外壳与编辑器之间的桥接：侧栏切换简历前，需要先把编辑器里
- * 防抖未落库的改动刷掉。编辑器在挂载时注册 flushSave，卸载时注销。
+ * 工作区外壳与编辑器之间的桥接：
+ * - `flushSave`：侧栏切换简历/页面前，把编辑器里防抖未落库的改动刷掉。
+ * - `openAgent`：侧栏点击当前简历的对话或新建对话时，把编辑器切回 Flow Agent 面板。
+ * 编辑器在挂载时注册，卸载时按引用注销。
  */
 type FlushHandler = () => Promise<void>
+type OpenAgentHandler = () => void
 
 const flushHandler = ref<FlushHandler | null>(null)
+const openAgentHandler = ref<OpenAgentHandler | null>(null)
 
 export function useWorkspaceBridge() {
   function registerFlushSave(handler: FlushHandler) {
@@ -28,5 +32,24 @@ export function useWorkspaceBridge() {
     }
   }
 
-  return { registerFlushSave, clearFlushSave, flushSave }
+  function registerOpenAgent(handler: OpenAgentHandler) {
+    openAgentHandler.value = handler
+  }
+
+  function clearOpenAgent(handler?: OpenAgentHandler) {
+    if (!handler || openAgentHandler.value === handler) openAgentHandler.value = null
+  }
+
+  function openAgent() {
+    openAgentHandler.value?.()
+  }
+
+  return {
+    registerFlushSave,
+    clearFlushSave,
+    flushSave,
+    registerOpenAgent,
+    clearOpenAgent,
+    openAgent,
+  }
 }
