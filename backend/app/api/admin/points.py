@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
+from app.core.ai_task_registry import point_feature_label
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.exceptions import AppException
@@ -435,20 +436,6 @@ def flow_point_transactions(
             )
             if revoked_count >= granted_count:
                 revoked_batch_nos.add(batch_no)
-    feature_names = {
-        "generate_resume": "AI 智能生成",
-        "import_resume": "导入简历",
-        "section_optimize": "AI 润色",
-        "ai_chat": "AI 助手",
-        "resume_score": "智能诊断",
-        "jd_optimize": "JD 优化",
-        "resume_translate": "简历翻译",
-        "redeem": "兑换码充值",
-        "admin_adjust": "管理员调整",
-        "admin_grant_all": "全员发放",
-        "admin_grant_all_revoke": "全员发放撤回",
-        "signup_gift": "注册赠送",
-    }
     items = [
         {
             "id": item.id,
@@ -456,7 +443,7 @@ def flow_point_transactions(
             "username": username,
             "email": email,
             "feature_type": item.feature_type,
-            "feature_name": feature_names.get(item.feature_type, item.feature_type),
+            "feature_name": point_feature_label(item.feature_type),
             "points_delta": point_number(item.points_delta),
             "balance_after": point_number(item.balance_after),
             "tokens_used": item.tokens_used or 0,

@@ -179,7 +179,7 @@ class TestUsageReplay:
         create.assert_not_called()
         finish.assert_not_called()
         entry = data["entries"][0]
-        assert entry["pi_model_ref"] == "deepseek/deepseek-v4-flash"
+        assert entry["model_ref"] == "deepseek/deepseek-v4-flash"
         assert entry["points_used"] == 1.72
         assert entry["tokens_used"] == 210
         assert entry["requests"] == 2, "重放必须给出与首次一致的 requests"
@@ -192,6 +192,26 @@ class TestUsageReplay:
             resp = _report(client, turn_id=55, status="failed", error_message="boom")
 
         assert resp.status_code == 200
+        assert resp.json()["data"]["entries"] == []
+        create.assert_not_called()
+
+    def test_failed_turn_with_model_replays_as_empty_entries(self):
+        """失败占位行写入 model 排障字段后，重放仍必须返回空 entries，不能伪造 requests=1。"""
+        failed = _task(
+            turn_id=56,
+            turn_slot=0,
+            status="failed",
+            input_data={"model": "deepseek/deepseek-chat", "billing_mode": "platform", "tool_calls": 1},
+            points_used=Decimal("0"),
+            tokens_used=0,
+        )
+        client, _ = _usage_client([failed])
+
+        with patch.object(ai_module, "create_ai_task") as create:
+            resp = _report(client, turn_id=56, status="failed", error_message="boom")
+
+        assert resp.status_code == 200
+        assert resp.json()["data"]["replayed"] is True
         assert resp.json()["data"]["entries"] == []
         create.assert_not_called()
 

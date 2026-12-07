@@ -19,7 +19,7 @@ import { registerCatalogRoutes } from "./routes/catalog.js";
 import { noteRoutingFailure, noteRoutingSuccess, resolveRoutingGroup } from "./router.js";
 import { acquireByokLease, createRealRuntime, parseByokOverride, registerByokModel, type ThinkingLevelSetting } from "./real.js";
 import { appendSkillPrompt, extractSkillCommand, skillPromptBlock } from "./skills.js";
-import { buildTaskPrompts, isTaskType } from "./taskPrompts.js";
+import { buildTaskPrompts, isTaskType, TASK_TYPES } from "./taskPrompts.js";
 import { createTurnTrace, reportTrace, versionTag, type TraceMeta } from "./trace.js";
 
 const config = loadConfig();
@@ -373,7 +373,7 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
     if (outcome.failed) noteRoutingFailure(modelRef);
     else noteRoutingSuccess(sessionId ?? undefined, modelRef);
   }
-  const feature = skillCommand?.skill.id ?? "chat";
+  const feature = skillCommand?.skill.id ?? outcome.firstSkillId ?? "chat";
   const reportDeps = {
     fetch: globalThis.fetch,
     fastapiBaseUrl: config.fastapiBaseUrl,
@@ -396,7 +396,7 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
         tool_calls: outcome.toolCalls,
         tool_quality: outcome.toolQuality,
         turn_timing: outcome.timing,
-        requested_ref: requestedRef,
+        requested_ref: requestedRef ?? modelRef,
       });
       if (!ok) console.error(`[vitaflow-ai] req_id=${requestId ?? "-"} usage report rejected by FastAPI`);
     } catch (err) {
@@ -416,7 +416,7 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
         error_message: outcome.error,
         tool_quality: outcome.toolQuality,
         turn_timing: outcome.timing,
-        requested_ref: requestedRef,
+        requested_ref: requestedRef ?? modelRef,
       });
       if (!ok) console.error(`[vitaflow-ai] req_id=${requestId ?? "-"} failure report rejected by FastAPI`);
     } catch (err) {
@@ -439,7 +439,7 @@ async function handleTask(req: express.Request, res: express.Response): Promise<
   }
   const task = req.body?.task;
   if (!isTaskType(task)) {
-    res.status(400).json({ type: "error", message: "task 必须是 generate_resume、import_resume 或 chat_summary" });
+    res.status(400).json({ type: "error", message: `task 必须是 ${TASK_TYPES.join("、")}` });
     return;
   }
   const inputPayload = req.body?.input;

@@ -17,6 +17,7 @@ from app.api.ai.common import (
     _sse_stream_response,
     page_data,
 )
+from app.core.config import settings
 from app.core.database import SessionLocal, get_db
 from app.core.exceptions import AppException
 from app.core.request_utils import get_client_ip
@@ -65,9 +66,14 @@ def _ai_service_task_stream_response(
     *,
     model_ref: str | None = None,
     normalize_context: dict[str, Any] | None = None,
+    result_processor: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     db_factory: Callable[[], Session] = SessionLocal,
 ) -> StreamingResponse:
-    """代理一次性 AI 服务任务并在流内完成积分结算与收尾。"""
+    """代理一次性 AI 服务任务并在流内完成积分结算与收尾。
+
+    默认对 `generate_resume` 执行简历结构校验与规范化；未来新增非简历类流式任务
+    可传入自定义 `result_processor` 直接复用整套流式结算与断连收尾链路。
+    """
 
     async def iterator():
         task_events_fn = _pkg_attr("ai_service_task_events", ai_service_task_events)
@@ -96,13 +102,16 @@ def _ai_service_task_stream_response(
                     task = db.get(AiTask, task_id) or task
                     result_data = event.get("data") or {}
                     usage_entries = event.get("usage") or []
-                    if not isinstance(result_data.get("resume_data"), dict):
-                        message = "AI 返回的生成结果缺少 resume_data"
-                        finish_fn(db, task, "failed", error_message=message)
-                        finished = True
-                        yield _format_sse_event({"type": "error", "message": message})
-                        return
-                    result_data["resume_data"] = normalize_fn(result_data["resume_data"], normalize_context or {})
+                    if result_processor is not None:
+                        result_data = result_processor(result_data)
+                    elif task_type == "generate_resume":
+                        if not isinstance(result_data.get("resume_data"), dict):
+                            message = "AI 返回的生成结果缺少 resume_data"
+                            finish_fn(db, task, "failed", error_message=message)
+                            finished = True
+                            yield _format_sse_event({"type": "error", "message": message})
+                            return
+                        result_data["resume_data"] = normalize_fn(result_data["resume_data"], normalize_context or {})
                     token_usage = build_token_usage(
                         sum(int(item.get("input_tokens") or 0) for item in usage_entries),
                         sum(int(item.get("output_tokens") or 0) for item in usage_entries),
@@ -188,19 +197,6 @@ def my_ai_records(
         .limit(page_size)
     ).all()
     return success(page_data([ai_task_data(task, resume_title) for task, resume_title in rows], total, page, page_size))
-
-
-@router.get("/histories")
-def my_ai_histories(
-    task_type: str,
-    page: int = 1,
-    page_size: int = 20,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    if task_type not in {"resume_score", "jd_optimize", "resume_translate"}:
-        raise AppException("只支持查看简历诊断、JD 优化和简历翻译历史", 400)
-    return my_ai_records(page, page_size, task_type, db, current_user)
 
 
 @router.get("/flow-points")
@@ -311,7 +307,13 @@ def generate_resume_stream_api(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    enforce_rate_limit("ai_task", str(current_user.id), limit=10, window_seconds=60, message="AI 生成请求过于频繁，请稍后再试")
+    enforce_rate_limit(
+        "ai_task",
+        str(current_user.id),
+        limit=settings.rate_limit_ai_task_per_min,
+        window_seconds=60,
+        message="AI 生成请求过于频繁，请稍后再试",
+    )
     # 先解析模型配置再扣点建任务：解析失败时直接报错，且把 config 复用进建任务避免二次查询。
     config = get_active_ai_config(db)
     task = create_feature_task(

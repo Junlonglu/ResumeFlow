@@ -9,7 +9,7 @@ import { computed, ref } from "vue"
 import { ChevronDown } from "lucide-vue-next"
 import type { DashboardData } from "@/api/admin"
 import DashboardCard from "./DashboardCard.vue"
-import { formatMs, formatNumber } from "@/utils/adminFormat"
+import { aiToolNameText, formatMs, formatNumber } from "@/utils/adminFormat"
 
 type StageQuality = NonNullable<DashboardData["stage_quality"]>
 type StageEntry = StageQuality["stages"][number]
@@ -63,25 +63,6 @@ function toggleStage(key: string) {
   openStages.value = next
 }
 
-function toolNameText(name: string) {
-  return (
-    {
-      update_resume: "修改简历",
-      ask_user: "补充信息",
-      search_library: "检索信息库",
-      save_library: "整理到信息库",
-      use_skill: "加载技能",
-      web_search: "联网搜索",
-      // 以下为旧版工具名，保留用于历史统计展示
-      get_resume_context: "读取简历模块",
-      update_basics_field: "修改基本信息",
-      update_section: "修改简历模块",
-      propose_change: "提交修改提案",
-      ask_user_questions: "收集补充信息",
-    } as Record<string, string>
-  )[name] || name
-}
-
 function stageNameText(key: string) {
   return (
     {
@@ -92,7 +73,7 @@ function stageNameText(key: string) {
       generation_ms: "模型生成（含思考）",
       total_ms: "整回合",
     } as Record<string, string>
-  )[key] || toolNameText(key)
+  )[key] || aiToolNameText(key)
 }
 
 function stageFailureRate(stage: StageEntry): number | null {
@@ -110,7 +91,7 @@ function traceCategoryText(category: string) {
       validation: "参数错误",
       business: "需换数据",
       infra: "服务不可用",
-      unknown: "历史数据",
+      unknown: "未分类",
     } as Record<string, string>
   )[category] || category
 }

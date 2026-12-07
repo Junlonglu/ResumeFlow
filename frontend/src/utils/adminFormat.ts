@@ -116,38 +116,30 @@ export function statusText(value: string): string {
 
 export function taskTypeText(value: string): string {
   return ({
-    generate_resume: "AI 智能生成",
+    ai_chat: "简历对话",
+    generate_resume: "AI 简历生成",
     import_resume: "导入简历",
-    resume_score: "简历诊断",
-    jd_optimize: "JD 优化",
-    resume_translate: "简历翻译",
-    section_optimize: "模块润色",
-    ai_chat: "AI 助手对话",
-    chat_summary: "对话 · 上下文摘要",
+    chat_summary: "上下文摘要",
   } as Record<string, string>)[value] || value
 }
 
-/** 对话回合的快捷指令文案（`ai_tasks.feature`）。 */
+/** 对话回合的子指令文案兜底（后端 `task_label` 缺失时使用）。 */
 const FEATURE_LABELS: Record<string, string> = {
   diagnose: "对话 · 简历诊断",
-  match: "对话 · JD匹配",
+  match: "对话 · JD 匹配",
   optimize: "对话 · 优化改写",
   translate: "对话 · 翻译",
   greeting: "对话 · 开场白",
   chat: "对话 · 自由交流",
 }
 
-/** 对话回合（ai_chat）按 feature 显示具体指令；无 feature 的历史行归「AI 助手对话」。 */
+/** 对话回合（ai_chat）按 feature 显示具体指令；未指定时回退「简历对话」。 */
 export function featureText(value?: string | null): string {
-  return FEATURE_LABELS[value || ""] || "AI 助手对话"
+  return FEATURE_LABELS[value || ""] || "简历对话"
 }
 
 /**
- * 看板「功能分布」行的文案。
- *
- * 聚合键可能是 task_type（历史任务），也可能是 feature（对话回合），所以先查
- * task_type 表、再查 feature 表；两边都查不到就原样输出，避免把未知键伪装成
- * 「AI 助手对话」。
+ * 看板「功能分布」行的文案兜底（后端 `ai_breakdown[].label` 已直接给中文，缺失时走此处）。
  */
 export function aiBreakdownLabel(key: string): string {
   const taskLabel = taskTypeText(key)
@@ -155,20 +147,62 @@ export function aiBreakdownLabel(key: string): string {
   return FEATURE_LABELS[key] || key
 }
 
+export function billingStatusText(value?: string | null): string {
+  if (!value) return "—"
+  return ({
+    billed: "已结算",
+    unbilled: "未结算",
+    refunded: "已退款",
+    failed: "结算异常",
+    none: "不计费",
+    settling: "结算中",
+  } as Record<string, string>)[value] || value
+}
+
+export function billingStatusClass(value?: string | null): string {
+  if (value === "billed" || value === "none") return "bg-zinc-100 text-zinc-600 ring-zinc-200"
+  if (value === "refunded") return "bg-blue-50 text-blue-700 ring-blue-600/20"
+  if (value === "failed") return "bg-red-50 text-red-700 ring-red-600/20"
+  return "bg-amber-50 text-amber-700 ring-amber-600/20"
+}
+
+export function billingModeText(value?: string | null): string {
+  if (value === "byok") return "自带模型"
+  if (value === "platform") return "平台模型"
+  return value || "—"
+}
+
+/** Agent 内置工具中文展示名（看板质量分布与任务轨迹详情共用）。 */
+export const AI_TOOL_LABELS: Record<string, string> = {
+  update_resume: "修改简历",
+  ask_user: "补充信息",
+  search_library: "检索信息库",
+  save_library: "整理到信息库",
+  use_skill: "加载技能",
+  web_search: "联网搜索",
+}
+
+export function aiToolNameText(name?: string | null): string {
+  if (!name) return "工具"
+  return AI_TOOL_LABELS[name] || name
+}
+
 export function feedbackStatusText(value: string): string {
   return ({ open: "待处理", processing: "处理中", resolved: "已解决", closed: "已关闭" } as Record<string, string>)[value] || value
 }
 
-/** AI 任务列表的「AI 功能」列：对话按 feature 细分，其余走任务类型文案。 */
+/** AI 任务列表的「AI 功能」列：优先读后端下发的 `task_label`，兜底按本地映射解析。 */
 export function aiTaskFeatureText(item: AdminAiTask): string {
+  if (item.task_label) return item.task_label
   return item.task_type === "ai_chat" ? featureText(item.feature) : taskTypeText(item.task_type)
 }
 
-/** AI 任务列表的「具体模块」列：对话显示工具步数，模块润色显示模块名，其余留横线。 */
+/** AI 任务列表的副行信息：工具步数与多槽位标记，不写特定任务的硬编码分支。 */
 export function aiTaskModuleText(item: AdminAiTask): string {
-  if (item.task_type === "ai_chat" && item.input_data?.tool_calls) return `${item.input_data.tool_calls} 步工具`
-  if (item.task_type === "section_optimize") return sectionText(item.input_data?.section_type)
-  return "—"
+  const parts: string[] = []
+  if (item.input_data?.tool_calls) parts.push(`${item.input_data.tool_calls} 步工具`)
+  if (item.turn_slot && item.turn_slot > 0) parts.push(`槽位 #${item.turn_slot}`)
+  return parts.length ? parts.join(" · ") : "—"
 }
 
 /**
@@ -181,15 +215,6 @@ export function aiTaskResumeText(item: Pick<AdminAiTask, "resume_id" | "resume_t
   if (item.resume_title) return item.resume_title
   if (item.resume_id) return `已删除的简历 #${item.resume_id}`
   return "无关联简历"
-}
-
-export function sectionText(value?: string): string {
-  return (
-    { basics: "基本信息", summary: "个人简介", education: "教育经历", skills: "专业技能", work: "工作经历", projects: "项目经历", awards: "荣誉奖项" } as Record<
-      string,
-      string
-    >
-  )[value || ""] || "自定义模块"
 }
 
 export function statusClass(value: string): string {

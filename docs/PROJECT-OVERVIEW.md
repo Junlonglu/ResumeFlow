@@ -69,7 +69,7 @@ vitaflow/
 │   │   ├── services/      # 33 个业务服务（含 storage/、ai_chat/ 子包）
 │   │   ├── models/        # 12 个 SQLAlchemy 模块
 │   │   ├── schemas/       # 8 个 Pydantic 模块
-│   │   ├── core/          # config / security / response / exceptions / database / contracts（跨层上限）/ startup_checks（启动自检）/ resume_schema（简历 JSON 契约）
+│   │   ├── core/          # config / security / response / exceptions / database / contracts（跨层上限）/ startup_checks（启动自检）/ resume_schema（简历 JSON 契约）/ ai_task_registry（AI 任务单一注册表）
 │   │   ├── templates/resume/  # 12 套 Jinja2 简历模板
 │   │   └── main.py
 │   ├── alembic/versions/  # 5 个迁移（head 0056_slow_sql_indexes）
@@ -121,7 +121,7 @@ vitaflow/
 `POST /resumes/{id}/export/pdf`、`POST /resumes/{id}/export/json`（结构化快照，流式返回不落盘）、`POST /resumes/{id}/export/word`（已下线，返回 410）
 
 **AI `api/ai/`（最核心的路由子包）**
-- 能力与记录：`GET /ai/capability`、`GET /ai/records`、`GET /ai/histories`
+- 能力与记录：`GET /ai/capability`、`GET /ai/records`
 - 积分：`GET /ai/flow-points`、`GET /ai/flow-points/transactions`、`POST /ai/flow-points/redeem`
 - 流式：`POST /ai/generate-resume/stream`（按目标岗位生成整份简历）、`POST /ai/resume-chat/{resume_id}/messages/stream`、`POST /ai/resume-chat/{resume_id}/messages/{message_id}/regenerate/stream`
 - 会话（一份简历多条对话）：`GET /ai/resume-chat/{resume_id}/sessions`（置顶优先 + 含条数与末条预览）、`POST .../sessions`、`PATCH .../sessions/{session_id}`（重命名）、`POST .../sessions/{session_id}/pin`（置顶/取消）、`DELETE .../sessions/{session_id}`
@@ -155,7 +155,7 @@ vitaflow/
 - `feedback.py`：`POST /feedback`、`GET /feedback`
 - `announcements.py`：`GET /announcements`、`GET /announcements/current`、`GET /announcements/{id}`、`POST /announcements/{id}/dismiss`
 - `resume_starters.py`：`GET /resume-starters`（按行业预置的简历起手式）
-- `api/admin/`（13 个路由模块 + `common.py` 共用辅助，`__init__.py` 聚合出 `/admin` 前缀，管理员专用）：公告 CRUD、操作审计日志（`GET /admin/audit-logs`）、数据看板（`/dashboard?range=`）、站点设置、反馈处理与回信、积分批量发放/撤销、积分流水、用户管理、简历总览、AI 任务（含 CSV 导出与单任务轨迹 `GET /admin/ai-tasks/{task_id}/trace`）、AI 模型定价（`/ai-configs`、`/model-pricing`）、**模型目录代理**（`/ai-catalog*`，转发到 ai-service）、积分规则、兑换码（含导入/导出）、导出记录、模板管理、起手式与行业模板管理、运维清扫与可观测性
+- `api/admin/`（13 个路由模块 + `common.py` 共用辅助，`__init__.py` 聚合出 `/admin` 前缀，管理员专用）：公告 CRUD、操作审计日志（`GET /admin/audit-logs`、`/meta`）、数据看板（`/dashboard?range=`）、站点设置、反馈处理与回信、积分批量发放/撤销、积分流水、用户管理、简历总览、AI 任务（含 `/meta`、CSV 导出与单任务轨迹 `GET /admin/ai-tasks/{task_id}/trace`）、AI 模型定价（`/ai-configs`、`/model-pricing`）、**模型目录代理**（`/ai-catalog*`，转发到 ai-service）、积分规则、兑换码（含导入/导出）、导出记录、模板管理、起手式与行业模板管理、运维清扫与可观测性
 
 ### 5.3 服务层职责
 

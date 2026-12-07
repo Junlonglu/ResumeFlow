@@ -366,7 +366,7 @@ onMounted(() => load())
               <div class="border-b border-zinc-100 pb-3 mb-4">
                 <h2 class="flex items-center gap-1.5 font-semibold text-zinc-900 text-base">AI 记录页提示<FieldTip text="展示在用户 AI 记录页余额下方，可用于说明点数兑换比例或活动信息。" /></h2>
               </div>
-              <RichTextEditor v-model="settingsForm.ai_records_hint" compact placeholder="例如：1 元约等于 100 Flow Points，具体扣点以后台规则为准。" />
+              <RichTextEditor v-model="settingsForm.ai_records_hint" compact placeholder="例如：1 元约等于 1000 Flow Points，具体扣点以后台规则为准。" />
             </article>
 
             <article class="rounded-xl border border-zinc-200 bg-white p-6">
@@ -387,7 +387,7 @@ onMounted(() => load())
         <AdminResumesPanel v-else-if="section === 'resumes'" :refresh-token="panelRefresh" />
         <AdminExportsPanel v-else-if="section === 'exports'" :refresh-token="panelRefresh" />
         <AdminFeedbacksPanel v-else-if="section === 'feedbacks'" :refresh-token="panelRefresh" />
-        <AdminAiTasksPanel v-else-if="section === 'ai'" :refresh-token="panelRefresh" :initial-query="activeQuery" />
+        <AdminAiTasksPanel v-else-if="section === 'ai'" :refresh-token="panelRefresh" :initial-query="activeQuery" @navigate="handleDrilldown" />
         <AdminPointTransactionsPanel v-else-if="section === 'point-transactions'" :refresh-token="panelRefresh" :initial-query="activeQuery" />
 
         <AdminResumeStartersPanel v-else-if="section === 'industry-templates'" :refresh-token="panelRefresh" />

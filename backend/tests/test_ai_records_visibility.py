@@ -70,7 +70,7 @@ def test_total_matches_the_filtered_page():
     for index in range(1, 6):
         _task(db, index, "chat_summary")
     _task(db, 6, "ai_chat")
-    _task(db, 7, "resume_score")
+    _task(db, 7, "import_resume")
     db.commit()
 
     data = _records(db, user, page_size=1)
@@ -83,12 +83,12 @@ def test_explicit_task_type_filter_still_works():
     user = User(id=1, username="u1", email="u1@example.com", password_hash="x", flow_points=Decimal("0"))
     db.add(user)
     _task(db, 1, "ai_chat")
-    _task(db, 2, "resume_score")
+    _task(db, 2, "import_resume")
     db.commit()
 
-    data = _records(db, user, task_type="resume_score")
+    data = _records(db, user, task_type="import_resume")
     assert data["total"] == 1
-    assert data["items"][0]["task_type"] == "resume_score"
+    assert data["items"][0]["task_type"] == "import_resume"
 
 
 def test_another_users_tasks_never_appear():

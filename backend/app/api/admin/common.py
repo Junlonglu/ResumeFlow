@@ -48,11 +48,12 @@ def window_start(window: str | None) -> datetime | None:
 
 
 def _configured_ai_model_names(db: Session) -> list[str]:
-    names = {
-        str(model_ref or name).strip()
-        for model_ref, name in db.execute(select(AiModelConfig.model_ref, AiModelConfig.name)).all()
-        if str(model_ref or name or "").strip()
-    }
+    names: set[str] = set()
+    for model_ref, name in db.execute(select(AiModelConfig.model_ref, AiModelConfig.name)).all():
+        if model_ref and str(model_ref).strip():
+            names.add(str(model_ref).strip())
+        if name and str(name).strip():
+            names.add(str(name).strip())
     return sorted(names)
 
 
@@ -65,7 +66,15 @@ def _ai_task_model_filter(db: Session, model: str | None):
         if configured_models:
             other_condition = or_(other_condition, AiTask.model_name.not_in(configured_models))
         return other_condition
-    return AiTask.model_name == model
+    # 同时匹配 model_ref 与该模型配置曾写入的展示名，防止历史行或路由名变化导致筛漏。
+    cleaned = model.strip()
+    aliases = {cleaned}
+    for config_name in db.scalars(select(AiModelConfig.name).where(AiModelConfig.model_ref == cleaned)).all():
+        if config_name and str(config_name).strip():
+            aliases.add(str(config_name).strip())
+    if len(aliases) == 1:
+        return AiTask.model_name == cleaned
+    return AiTask.model_name.in_(sorted(aliases))
 
 
 def _ai_model_config_lookups(

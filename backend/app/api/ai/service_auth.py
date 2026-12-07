@@ -10,16 +10,15 @@ from fastapi import Request
 
 from app.api.ai.common import _pkg_attr
 from app.core import service_ticket
+from app.core.ai_task_registry import AI_CHAT_FEATURE_KEYS
 from app.core.config import settings
 from app.core.exceptions import AppException
 from app.core.service_ticket import TicketError, TurnTicket, verify_ticket
 
 logger = logging.getLogger(__name__)
 
-# 对话回合的 feature 取值（与 ai-service 的 skill id 对齐，chat 为自由对话）。
-AI_CHAT_FEATURES = frozenset(
-    {"diagnose", "match", "optimize", "translate", "greeting", "chat"}
-)
+# 对话回合的 feature 取值（来自唯一注册表 ai_task_registry，与 ai-service/src/skills.ts 对齐）。
+AI_CHAT_FEATURES = AI_CHAT_FEATURE_KEYS
 
 
 def require_ai_service_token(request: Request) -> None:

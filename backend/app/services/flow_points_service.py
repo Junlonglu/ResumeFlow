@@ -14,6 +14,7 @@ from sqlalchemy import case, func, inspect as sa_inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.ai_task_registry import ACTIVE_BILLABLE_TASK_TYPES, task_type_label
 from app.core.config import settings
 from app.core.exceptions import AppException
 from app.core.redis import redis_client
@@ -34,7 +35,7 @@ POINT_ZERO = Decimal("0.00")
 
 DEFAULT_POINT_RULES: dict[str, dict[str, Any]] = {
     "generate_resume": {
-        "display_name": "AI 简历生成",
+        "display_name": task_type_label("generate_resume"),
         "points_per_call": 100,
         "points_per_1k_tokens": 0,
         "points_per_million_tokens": 0,
@@ -42,7 +43,7 @@ DEFAULT_POINT_RULES: dict[str, dict[str, Any]] = {
         "points_per_million_output_tokens": 0,
     },
     "import_resume": {
-        "display_name": "导入简历",
+        "display_name": task_type_label("import_resume"),
         "points_per_call": 50,
         "points_per_1k_tokens": 0,
         "points_per_million_tokens": 0,
@@ -50,7 +51,7 @@ DEFAULT_POINT_RULES: dict[str, dict[str, Any]] = {
         "points_per_million_output_tokens": 0,
     },
     "ai_chat": {
-        "display_name": "AI 对话",
+        "display_name": task_type_label("ai_chat"),
         "points_per_call": 5,
         "points_per_1k_tokens": 0,
         "points_per_million_tokens": 1000,
@@ -59,7 +60,7 @@ DEFAULT_POINT_RULES: dict[str, dict[str, Any]] = {
     },
 }
 
-ACTIVE_AI_FEATURE_TYPES = set(DEFAULT_POINT_RULES.keys())
+ACTIVE_AI_FEATURE_TYPES = set(ACTIVE_BILLABLE_TASK_TYPES)
 POINT_RULE_CACHE_SECONDS = 300
 POINT_RULE_CACHE_PREFIX = f"{settings.redis_key_prefix}:flow-point-rule"
 REDEEM_ATTEMPT_CACHE_PREFIX = f"{settings.redis_key_prefix}:redeem-attempt"

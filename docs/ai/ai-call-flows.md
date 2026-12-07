@@ -134,10 +134,10 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
 
 ## 5. 可观测性与统计
 
-- 每次调用都落 `ai_tasks` 表：`task_type / status / tokens_used / input_data（含 model ref、真实 usage）/ points_used / model_name（展示快照）`。
-- 管理后台仪表盘「模型调用统计」**按 `input_data.model`（ref）聚合**（`admin.py`），与按模型计费同口径；历史裸 id 能唯一映射到已配置 ref 时自动归并。
+- 每次调用都落 `ai_tasks` 表：`task_type / feature / status / billing_status / tokens_used / input_data（含 model ref、展示名、billing_mode、真实 usage）/ points_used / model_name（规范 model_ref）`。
+- 管理后台仪表盘「模型调用统计」**按 `input_data.model`（ref）聚合**（`admin_dashboard_service.py`），与按模型计费同口径；历史裸 id 能唯一映射到已配置 ref 时自动归并。
 - 计费流水：`flow_point_transactions` 表（`add_point_transaction`，`flow_points_service.py`）。
-- 用户侧：`/ai/records`、`/ai/histories`、`/ai/flow-points(+ /transactions)`（`ai.py`）。
+- 用户侧：`/ai/records`、`/ai/flow-points(+ /transactions)`（`api/ai/records.py`）。
 
 ## 6. 附：backend/app/services/ai_service_client.py 函数清单
 

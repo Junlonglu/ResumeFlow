@@ -11,6 +11,7 @@ import {
   type AdminFlowPointTransaction,
 } from "@/api/admin"
 import { formatDate, formatTokenNumber, modelDisplay } from "@/utils/adminFormat"
+import { useAdminAiTasksMeta } from "@/composables/useAdminAiTasksMeta"
 import { useAdminModelFilter } from "@/composables/useAdminModelFilter"
 import { useAdminPagedList } from "@/composables/useAdminPagedList"
 import { errorMessage } from "@/utils/errorText"
@@ -32,23 +33,8 @@ const directionOptions = [
   { label: "充值发放", value: "recharge" },
 ]
 
-const featureOptions = [
-  { label: "全部功能", value: "" },
-  { label: "AI 智能生成", value: "generate_resume" },
-  { label: "导入简历", value: "import_resume" },
-  { label: "AI 润色", value: "section_optimize" },
-  { label: "AI 助手", value: "ai_chat" },
-  { label: "智能诊断", value: "resume_score" },
-  { label: "JD 优化", value: "jd_optimize" },
-  { label: "简历翻译", value: "resume_translate" },
-  { label: "兑换码充值", value: "redeem" },
-  { label: "管理员调整", value: "admin_adjust" },
-  { label: "全员发放", value: "admin_grant_all" },
-  { label: "全员发放撤回", value: "admin_grant_all_revoke" },
-  { label: "注册赠送", value: "signup_gift" },
-]
-
 const { options: modelOptions, ensureLoaded: ensureModels } = useAdminModelFilter()
+const { pointFeatureOptions: featureOptions, ensureLoaded: ensureMeta } = useAdminAiTasksMeta()
 
 const { data, loading, error, pageSize, load, changePageSize } = useAdminPagedList<AdminFlowPointTransaction>({
   fetchPage: (page, page_size) =>
@@ -63,7 +49,9 @@ const { data, loading, error, pageSize, load, changePageSize } = useAdminPagedLi
     }),
   errorFallback: "点数流水加载失败",
   refreshToken: () => props.refreshToken,
-  beforeFirstLoad: ensureModels,
+  beforeFirstLoad: async () => {
+    await Promise.all([ensureModels(), ensureMeta()])
+  },
 })
 
 const showRevokeConfirm = ref(false)

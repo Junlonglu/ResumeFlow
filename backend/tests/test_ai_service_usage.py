@@ -157,13 +157,14 @@ class AiServiceUsageEndpointTest(unittest.TestCase):
         lookup.assert_called_once()
         self.assertEqual(lookup.call_args[0][1], _PI_REF)
 
-        # One ai_chat task per usage entry, keyed to the mapped model.
+        # One ai_chat task per usage entry, keyed to the mapped model_ref.
         self.assertEqual(created["user_id"], 7)
         self.assertEqual(created["task_type"], "ai_chat")
         self.assertEqual(created["resume_id"], 3)
-        self.assertEqual(created["model_name"], "DeepSeek V4 Flash Vision")
+        self.assertEqual(created["model_name"], _PI_REF)
+        self.assertEqual(created["input_data"]["model_name"], "DeepSeek V4 Flash Vision")
         self.assertEqual(created["feature"], "optimize")
-        self.assertEqual(created["input_data"]["pi_model_ref"], _PI_REF)
+        self.assertEqual(created["input_data"]["model"], _PI_REF)
         self.assertEqual(created["input_data"]["tool_calls"], 2)
         # The per-model rates ride into the task so settle_task_flow_points
         # computes the exact legacy amount.
@@ -181,7 +182,7 @@ class AiServiceUsageEndpointTest(unittest.TestCase):
 
         body = resp.json()
         entry = body["data"]["entries"][0]
-        self.assertEqual(entry["pi_model_ref"], _PI_REF)
+        self.assertEqual(entry["model_ref"], _PI_REF)
         self.assertTrue(entry["mapped"])
         self.assertEqual(entry["model_config_id"], 5)
         self.assertEqual(entry["points_used"], 1.72)

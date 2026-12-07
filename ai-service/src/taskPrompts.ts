@@ -83,10 +83,11 @@ const CHAT_SUMMARY_SYSTEM_PROMPT = `你是简历对话记忆压缩器。将输�
 3. 丢弃寒暄、重复确认和一次性过程细节；若新消息无值得补充的信息，原样保留 previous_summary；仅当新旧内容均无有效信息时输出 {"summary": ""}。
 4. 只输出单个 JSON 对象：{"summary": "<600 字以内的中文结构化摘要>"}，禁止代码块或多余字段。`;
 
-export type TaskType = "generate_resume" | "import_resume" | "chat_summary";
+export const TASK_TYPES = ["generate_resume", "import_resume", "chat_summary"] as const;
+export type TaskType = (typeof TASK_TYPES)[number];
 
 export function isTaskType(value: unknown): value is TaskType {
-  return value === "generate_resume" || value === "import_resume" || value === "chat_summary";
+  return typeof value === "string" && (TASK_TYPES as readonly string[]).includes(value);
 }
 
 const MAX_IMPORT_FILENAME_LEN = 120;

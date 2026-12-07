@@ -75,8 +75,8 @@ const COLUMNS = computed<Array<{ key: SortKey | null; label: string; align: "lef
       </thead>
       <tbody>
         <tr v-for="row in visible" :key="row.task_type" class="border-b border-zinc-50 last:border-0">
-          <td class="max-w-[180px] truncate py-2.5 pr-2 font-medium text-zinc-800" :title="aiBreakdownLabel(row.task_type)">
-            {{ aiBreakdownLabel(row.task_type) }}
+          <td class="max-w-[180px] truncate py-2.5 pr-2 font-medium text-zinc-800" :title="row.label || aiBreakdownLabel(row.task_type)">
+            {{ row.label || aiBreakdownLabel(row.task_type) }}
           </td>
           <td class="py-2.5 text-right tabular-nums text-zinc-700">{{ formatNumber(row.total) }}</td>
           <td class="py-2.5 text-right tabular-nums" :class="successClass(row.success_rate)">

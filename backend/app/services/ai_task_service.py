@@ -9,6 +9,13 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.ai_task_registry import (
+    INTERNAL_TASK_TYPES,
+    ONE_SHOT_BILLABLE_TASK_TYPES,
+    chat_feature_label,
+    point_feature_label,
+    resolve_task_billing_mode,
+)
 from app.core.config import settings
 from app.core.exceptions import AppException
 from app.models.ai_config import FlowPointTransaction
@@ -55,10 +62,8 @@ BILLING_REFUNDED = "refunded"
 BILLING_FAILED = "failed"
 BILLING_NONE = "none"
 
-# 平台自己的任务，不是用户发起的动作：出现在「我的 AI 记录」里只会让用户
-# 困惑（"chat_summary" 是什么？），也会让用户侧的调用次数虚高（RF-018）。
-# 它们是真实的平台成本，所以只从用户视图里排除，统计与成本核算仍要算上。
-INTERNAL_TASK_TYPES = frozenset({"chat_summary"})
+# 内部任务集合来自 app.core.ai_task_registry（如 chat_summary）：
+# 它们是真实的平台成本，只从用户视图排除，后台统计与成本核算仍保留。
 
 
 def user_visible_task_clause():
@@ -431,33 +436,20 @@ def settle_overdue_billed_tasks(db: Session, *, now: datetime | None = None, lim
 
 
 def ai_feature_label(task_type: str) -> str:
-    labels = {
-        "generate_resume": "AI 简历生成",
-        "import_resume": "导入简历",
-        "ai_chat": "AI 对话",
-        "resume_score": "简历诊断",
-        "jd_optimize": "JD 优化",
-        "resume_translate": "简历翻译",
-        "section_optimize": "AI 润色",
-        "redeem": "兑换码充值",
-        "admin_adjust": "管理员调整",
-        "admin_grant_all": "全员发放",
-        "admin_grant_all_revoke": "全员发放撤回",
-        "signup_gift": "注册赠送",
-    }
-    return labels.get(task_type, task_type)
+    return point_feature_label(task_type)
 
 
 def ai_metadata(task_type: str, payload: Any, model_name: str, model_config_id: int | None = None) -> dict[str, Any]:
     data = payload.model_dump()
-    metadata: dict[str, Any] = {"model": model_name}
+    metadata: dict[str, Any] = {
+        "model": model_name,
+        "billing_mode": "platform",
+    }
     if model_config_id:
         metadata["model_config_id"] = model_config_id
-    for key in ("section_type", "section_title", "target_position", "optimize_style", "current_language", "target_language"):
+    for key in ("target_position", "language"):
         if data.get(key):
             metadata[key] = data[key]
-    if data.get("job_description"):
-        metadata["job_description_length"] = len(data["job_description"])
     if task_type == "generate_resume":
         metadata["style"] = data.get("style", "")
     metadata["request_input_tokens"] = estimate_tokens({"task_type": task_type, "payload": data, "model": model_name})
@@ -468,12 +460,14 @@ def user_visible_task_model_name(task: AiTask | None) -> str | None:
     if not task or task.task_type != "ai_chat":
         return None
     input_data = task.input_data or {}
-    return str(input_data.get("model_name") or "AI 对话模型")
+    return str(input_data.get("model_name") or "简历对话模型")
 
 
 def ai_task_data(task: AiTask, resume_title: str | None = None) -> dict[str, Any]:
     input_data = dict(task.input_data or {})
     input_data["token_usage"] = normalize_token_usage(input_data, task.tokens_used or 0)
+    billing_mode = resolve_task_billing_mode(input_data, task.model_name)
+    input_data["billing_mode"] = billing_mode
     input_data.pop("model", None)
     input_data.pop("model_config_id", None)
     input_data.pop("billing_override", None)
@@ -483,7 +477,11 @@ def ai_task_data(task: AiTask, resume_title: str | None = None) -> dict[str, Any
         "resume_title": resume_title,
         "task_type": task.task_type,
         "task_label": ai_feature_label(task.task_type),
+        "feature": task.feature,
+        "feature_label": chat_feature_label(task.feature, full=False) if task.task_type == "ai_chat" else None,
         "status": task.status,
+        "billing_status": getattr(task, "billing_status", None),
+        "billing_mode": billing_mode,
         "model_name": user_visible_task_model_name(task),
         "points_used": point_number(task.points_used),
         "tokens_used": task.tokens_used,
@@ -506,32 +504,19 @@ def create_feature_task(
     create_fn: Callable[..., AiTask] = create_ai_task,
     finish_fn: Callable[..., Any] = finish_ai_task,
 ) -> AiTask:
-    """校验功能/模型/积分并创建任务；非对话类任务同步预扣积分，扣减失败立即标 failed。"""
-    if task_type not in ACTIVE_AI_FEATURE_TYPES:
+    """校验功能/模型/积分并创建一次性任务，同步预扣积分，扣减失败立即标 failed。"""
+    if task_type not in ONE_SHOT_BILLABLE_TASK_TYPES:
         raise AppException("该 AI 功能已停用", 400)
     if config is None:
-        is_admin = getattr(user, "role", "") == "admin"
-        requested_model_id = getattr(payload, "model_config_id", None) if task_type == "ai_chat" else None
-        config = (
-            get_ai_config_by_id(db, int(requested_model_id), require_chat_selectable=not is_admin)
-            if requested_model_id
-            else get_default_chat_ai_config(db) if task_type == "ai_chat" else get_active_ai_config(db)
-        )
+        config = get_active_ai_config(db)
     metadata = ai_metadata(task_type, payload, config.model_ref or config.name, config.id)
     metadata["model_name"] = config.name
-    if task_type == "ai_chat":
-        metadata["supports_multimodal"] = get_catalog_capabilities_sync().get(
-            config.model_ref or "", {}
-        ).get("multimodal")
-        metadata["billing_override"] = config.chat_billing_override()
     request_tokens = int(metadata.get("request_input_tokens") or 0)
-    charge_on_finish = task_type == "ai_chat"
     precheck_flow_points(
         db,
         user,
         task_type,
-        input_tokens=0 if charge_on_finish else request_tokens,
-        pricing_override=metadata.get("billing_override") if charge_on_finish else None,
+        input_tokens=request_tokens,
     )
     task = create_fn(
         db,
@@ -541,24 +526,23 @@ def create_feature_task(
         input_data=metadata,
         model_name=config.model_ref or config.name,
     )
-    if not charge_on_finish:
-        try:
-            consume_flow_points(
-                db,
-                user,
-                task_type,
-                task=task,
-                tokens_used=request_tokens,
-                input_tokens=request_tokens,
-                description=f"{ai_feature_label(task_type)}调用扣减",
-            )
-        except Exception as exc:
-            # 预扣失败（如并发余额不足 402）时立即把刚建的任务标 failed，避免遗留 15 分钟孤儿 pending。
-            db.rollback()
-            refreshed = db.get(AiTask, task.id)
-            if refreshed is not None:
-                finish_fn(db, refreshed, "failed", error_message=str(exc)[:4000])
-            raise
+    try:
+        consume_flow_points(
+            db,
+            user,
+            task_type,
+            task=task,
+            tokens_used=request_tokens,
+            input_tokens=request_tokens,
+            description=f"{ai_feature_label(task_type)}调用扣减",
+        )
+    except Exception as exc:
+        # 预扣失败（如并发余额不足 402）时立即把刚建的任务标 failed，避免遗留 15 分钟孤儿 pending。
+        db.rollback()
+        refreshed = db.get(AiTask, task.id)
+        if refreshed is not None:
+            finish_fn(db, refreshed, "failed", error_message=str(exc)[:4000])
+        raise
     return task
 
 

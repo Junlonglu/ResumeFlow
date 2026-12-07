@@ -113,6 +113,10 @@ class Settings(BaseSettings):
     ai_turn_timeout_ms: int = Field(default=contracts.AI_TURN_TIMEOUT_MS, gt=0)
     ai_proxy_read_timeout_ms: int = Field(default=contracts.AI_PROXY_READ_TIMEOUT_MS, gt=0)
     nginx_proxy_read_timeout_ms: int = Field(default=contracts.NGINX_PROXY_READ_TIMEOUT_MS, gt=0)
+    # AI 接口单用户每分钟限频（从路由常量收口，便于活动或突发流量时免改代码调参）。
+    rate_limit_ai_chat_per_min: int = Field(default=30, ge=1, le=600)
+    rate_limit_ai_feedback_per_min: int = Field(default=60, ge=1, le=600)
+    rate_limit_ai_task_per_min: int = Field(default=10, ge=1, le=300)
 
     # ---- 生命周期清扫（M3）----
     # 非终态必须有租约：任务建好后超过 lease 仍未结算，视为执行方已失联。

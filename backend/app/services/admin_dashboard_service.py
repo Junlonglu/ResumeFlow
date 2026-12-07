@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session
 
+from app.core.ai_task_registry import breakdown_label, resolve_task_billing_mode
 from app.models.ai_config import AiModelConfig, FlowPointRedeemCode, FlowPointRedeemRecord, FlowPointTransaction
 from app.models.ai_task import AiTask
 from app.models.export_record import ExportRecord
@@ -21,12 +22,14 @@ from app.models.resume import Resume, UploadedFile
 from app.models.user import User
 from app.services.ai.token_usage import normalize_token_usage
 from app.services.flow_points_service import point_amount, point_number
+from app.services.model_pricing import POINTS_PER_USD_MILLION
 from app.services.reconciliation_service import turn_success
 
 # 后台列表与看板共用的时间窗口。放在 service 层避免与 app.api.admin 循环导入。
 WINDOW_DAYS = {"today": 1, "7d": 7, "30d": 30, "90d": 90}
 
-_POINTS_PER_USD = Decimal("21600")
+# 与 model_pricing.POINTS_PER_USD_MILLION 同源，避免调整汇率或点值时两处漂移。
+_POINTS_PER_USD = POINTS_PER_USD_MILLION
 _FAILURE_REASON_SCAN = 60
 _FAILURE_REASON_LIMIT = 8
 _TRACE_CATEGORIES = ("validation", "business", "infra", "unknown")
@@ -409,6 +412,7 @@ def build_dashboard_payload(db: Session, window: str = "7d") -> dict[str, Any]:
     tokens_by_day: dict[str, int] = {}
     cost_usd = 0.0
     priced_calls = 0
+    byok_calls = 0
     for task_type, task_feature, create_time, fallback_tokens, input_data, raw_model_name, points_used in task_rows:
         payload = input_data or {}
         usage = normalize_token_usage(payload, fallback_tokens or 0)
@@ -455,13 +459,12 @@ def build_dashboard_payload(db: Session, window: str = "7d") -> dict[str, Any]:
             model_item["output_tokens"] = int(model_item["output_tokens"]) + output_tokens
             model_item["points_used"] = point_amount(model_item["points_used"]) + point_amount(points_used or 0)
 
-        # 用户自带模型（BYOK）不消耗平台 API 额度，剔除出平台美元成本统计。
-        is_byok = (
-            str(payload.get("billing_mode") or "").strip().lower() == "byok"
-            or str(payload.get("pi_model_ref") or "").strip().startswith("byok-")
-        )
+        # 用户自带模型（BYOK）不消耗平台 API 额度，剔除出平台美元成本与未定价统计。
+        is_byok = resolve_task_billing_mode(payload, raw_model_name) == "byok"
         price = None if is_byok else (price_by_ref.get(model_key) if model_key else None)
-        if price is not None:
+        if is_byok:
+            byok_calls += 1
+        elif price is not None:
             priced_calls += 1
             cost_usd += input_tokens / 1_000_000 * price[0] + output_tokens / 1_000_000 * price[1]
 
@@ -485,6 +488,7 @@ def build_dashboard_payload(db: Session, window: str = "7d") -> dict[str, Any]:
     ai_breakdown = [
         {
             "task_type": key,
+            "label": breakdown_label(key),
             **counts,
             "success_rate": round(counts["success"] * 100 / counts["total"], 1) if counts["total"] else 0.0,
             "points_used": point_number(points_by_type.get(key, Decimal("0.00"))),
@@ -709,9 +713,13 @@ def build_dashboard_payload(db: Session, window: str = "7d") -> dict[str, Any]:
         "economics": {
             "cost_usd": round(cost_usd, 4),
             "revenue_cny": window_revenue,
-            "avg_cost_per_call_usd": round(cost_usd / window_ai, 4) if window_ai else 0,
+            "avg_cost_per_call_usd": (
+                round(cost_usd / (window_ai - byok_calls), 4)
+                if (window_ai - byok_calls) > 0
+                else 0
+            ),
             "priced_calls": priced_calls,
-            "unpriced_calls": max(window_ai - priced_calls, 0),
+            "unpriced_calls": max(window_ai - priced_calls - byok_calls, 0),
         },
         "funnel": _funnel(db, start),
         "failure_reasons": _failure_reasons(db, start, window_ai_failed),

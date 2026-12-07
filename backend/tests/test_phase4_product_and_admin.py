@@ -253,7 +253,7 @@ def test_admin_ai_tasks_search_and_trace_detail():
             resume_id=102,
             turn_id=77702,
             turn_slot=0,
-            task_type="resume_score",
+            task_type="generate_resume",
             status="failed",
             error_message="upstream rate limit 429",
             model_name="provider/model-pro",
@@ -523,12 +523,12 @@ def test_ai_task_trace_strict_turn_and_user_isolation():
         assert res1.status_code == 200
         assert res1.json()["data"]["trace"] is None
 
-        # 2. legacy 任务（turn_id=None）在只有带 turn_id 轨迹时 -> None
+        # 2. 无 turn_id 的非对话或异常任务不再做时间窗模糊匹配，始终返回 None
         res2 = client.get(f"/api/admin/ai-tasks/{legacy_task.id}/trace")
         assert res2.status_code == 200
         assert res2.json()["data"]["trace"] is None
 
-        # 3. 写入 turn_id=None 的历史轨迹后，legacy 任务可命中
+        # 3. 即使库里有 turn_id=None 的孤立轨迹，也不做模糊猜测
         db.add(
             AiAgentTrace(
                 id=103,
@@ -545,7 +545,237 @@ def test_ai_task_trace_strict_turn_and_user_isolation():
         db.commit()
         res3 = client.get(f"/api/admin/ai-tasks/{legacy_task.id}/trace")
         assert res3.status_code == 200
-        assert res3.json()["data"]["trace"]["trace_id"] == "trace-legacy-null"
+        assert res3.json()["data"]["trace"] is None
+    finally:
+        db.close()
+
+
+def test_admin_ai_tasks_meta_and_extended_filters():
+    """后台 AI 任务元数据接口与新筛选维度（abnormal / feature / billing_status / billing_mode / model_ref）。"""
+    from app.models.ai_config import AiModelConfig
+
+    db = _make_session()
+    try:
+        admin = _seed_user(db, username="admin", email="admin@meta.test", role="admin")
+        user = _seed_user(db, username="alice", email="alice@meta.test")
+        db.add(
+            AiModelConfig(
+                id=1,
+                name="DeepSeek 展示名",
+                model_ref="deepseek/deepseek-chat",
+                is_active=True,
+                is_chat_selectable=True,
+            )
+        )
+        now = datetime.now()
+        db.add_all(
+            [
+                AiTask(
+                    id=9101,
+                    user_id=user.id,
+                    turn_id=8101,
+                    turn_slot=0,
+                    task_type="ai_chat",
+                    feature="diagnose",
+                    status="success",
+                    billing_status="billed",
+                    model_name="deepseek/deepseek-chat",
+                    input_data={"model": "deepseek/deepseek-chat", "model_name": "DeepSeek 展示名", "billing_mode": "platform"},
+                    points_used=Decimal("2.50"),
+                    tokens_used=1000,
+                    create_time=now,
+                    update_time=now,
+                ),
+                AiTask(
+                    id=9102,
+                    user_id=user.id,
+                    turn_id=8102,
+                    turn_slot=0,
+                    task_type="ai_chat",
+                    feature="match",
+                    status="success",
+                    billing_status="unbilled",
+                    model_name="deepseek/deepseek-chat",
+                    input_data={"model": "deepseek/deepseek-chat", "billing_mode": "platform"},
+                    points_used=Decimal("0.00"),
+                    tokens_used=800,
+                    create_time=now,
+                    update_time=now,
+                ),
+                AiTask(
+                    id=9103,
+                    user_id=user.id,
+                    turn_id=8103,
+                    turn_slot=0,
+                    task_type="ai_chat",
+                    feature="chat",
+                    status="success",
+                    billing_status="none",
+                    model_name="byok-u2/gpt-4o",
+                    input_data={"model": "byok-u2/gpt-4o", "billing_mode": "byok"},
+                    points_used=Decimal("0.00"),
+                    tokens_used=500,
+                    create_time=now,
+                    update_time=now,
+                ),
+                AiTask(
+                    id=9104,
+                    user_id=user.id,
+                    task_type="chat_summary",
+                    status="failed",
+                    billing_status="refunded",
+                    model_name="deepseek/deepseek-chat",
+                    error_message="summary timeout",
+                    input_data={"model": "deepseek/deepseek-chat", "billing_mode": "platform"},
+                    points_used=Decimal("0.00"),
+                    tokens_used=0,
+                    create_time=now,
+                    update_time=now,
+                ),
+                AiTask(
+                    id=9105,
+                    user_id=user.id,
+                    task_type="chat_summary",
+                    status="success",
+                    billing_status="none",
+                    model_name="自带 · gpt-4o",
+                    input_data={"model": "gpt-4o", "byok": True},
+                    points_used=Decimal("0.00"),
+                    tokens_used=300,
+                    create_time=now,
+                    update_time=now,
+                ),
+            ]
+        )
+        db.commit()
+
+        client = _make_admin_client(db, admin)
+
+        # 1. AI 任务元数据接口只包含当前在用 4 类任务，不再出现旧类型
+        meta_res = client.get("/api/admin/ai-tasks/meta")
+        assert meta_res.status_code == 200
+        meta = meta_res.json()["data"]
+        task_keys = [item["key"] for item in meta["task_types"]]
+        assert task_keys == ["ai_chat", "generate_resume", "import_resume", "chat_summary"]
+        assert "resume_score" not in task_keys
+
+        # 2. 操作审计元数据接口
+        audit_meta = client.get("/api/admin/audit-logs/meta")
+        assert audit_meta.status_code == 200
+        assert any(item["key"] == "ai_task" for item in audit_meta.json()["data"]["target_types"])
+
+        # 3. abnormal=true 同时命中执行失败（9104）与已交付未结算（9102）
+        abn = client.get("/api/admin/ai-tasks", params={"abnormal": "true", "range": "all"}).json()["data"]
+        assert {item["id"] for item in abn["items"]} == {9102, 9104}
+
+        # 4. 按 feature 与 billing_status / billing_mode 筛选
+        by_feat = client.get("/api/admin/ai-tasks", params={"task_type": "ai_chat", "feature": "diagnose", "range": "all"}).json()["data"]
+        assert [item["id"] for item in by_feat["items"]] == [9101]
+        assert by_feat["items"][0]["billing_status"] == "billed"
+        assert by_feat["items"][0]["billing_mode"] == "platform"
+        assert by_feat["items"][0]["task_label"] == "对话 · 简历诊断"
+
+        by_byok = client.get("/api/admin/ai-tasks", params={"billing_mode": "byok", "range": "all"}).json()["data"]
+        assert {item["id"] for item in by_byok["items"]} == {9103, 9105}
+
+        by_platform = client.get("/api/admin/ai-tasks", params={"billing_mode": "platform", "range": "all"}).json()["data"]
+        assert {item["id"] for item in by_platform["items"]} == {9101, 9102, 9104}
+
+        # 5. 按 model_ref 筛选能准确命中 ai_chat（含首尾空白兼容）
+        by_model = client.get("/api/admin/ai-tasks", params={"model": " deepseek/deepseek-chat ", "range": "all"}).json()["data"]
+        assert {item["id"] for item in by_model["items"]} == {9101, 9102, 9104}
+
+        # 6. include_internal=false 过滤系统内部任务 chat_summary
+        no_internal = client.get("/api/admin/ai-tasks", params={"include_internal": "false", "range": "all"}).json()["data"]
+        assert 9104 not in {item["id"] for item in no_internal["items"]}
+
+        # 7. CSV 导出包含中文类型、计费来源与计费状态
+        csv_res = client.get("/api/admin/ai-tasks/export", params={"range": "all"})
+        assert csv_res.status_code == 200
+        assert "计费来源,状态,计费状态" in csv_res.text
+        assert "简历对话,简历诊断" in csv_res.text
+        assert "自带模型" in csv_res.text
+    finally:
+        db.close()
+
+
+def test_dashboard_avg_cost_excludes_byok_and_one_shot_rejects_chat():
+    """看板均摊成本分母剔除 BYOK，且一次性建任务入口拒绝 ai_chat。"""
+    from types import SimpleNamespace
+    import pytest
+    from app.core.exceptions import AppException
+    from app.models.ai_config import AiModelConfig
+    from app.services.admin_dashboard_service import build_dashboard_payload
+    from app.services.ai_task_service import create_feature_task
+
+    db = _make_session()
+    try:
+        user = _seed_user(db, username="cost_user", email="cost@test.local")
+        db.add(
+            AiModelConfig(
+                id=10,
+                name="Priced Model",
+                model_ref="deepseek/deepseek-chat",
+                is_active=True,
+                is_chat_selectable=True,
+                chat_points_per_million_input_tokens=Decimal("21600"),   # $1 / 1M input
+                chat_points_per_million_output_tokens=Decimal("21600"),  # $1 / 1M output
+            )
+        )
+        now = datetime.now()
+        db.add_all(
+            [
+                AiTask(
+                    id=9201,
+                    user_id=user.id,
+                    task_type="ai_chat",
+                    feature="chat",
+                    status="success",
+                    billing_status="billed",
+                    model_name="deepseek/deepseek-chat",
+                    input_data={
+                        "model": "deepseek/deepseek-chat",
+                        "billing_mode": "platform",
+                        "token_usage": {"input_tokens": 500_000, "output_tokens": 500_000, "total_tokens": 1_000_000},
+                    },
+                    points_used=Decimal("21600.00"),
+                    tokens_used=1_000_000,
+                    create_time=now,
+                    update_time=now,
+                ),
+                AiTask(
+                    id=9202,
+                    user_id=user.id,
+                    task_type="ai_chat",
+                    feature="chat",
+                    status="success",
+                    billing_status="none",
+                    model_name="byok-u1/gpt-4o",
+                    input_data={
+                        "model": "byok-u1/gpt-4o",
+                        "billing_mode": "byok",
+                        "token_usage": {"input_tokens": 1_000_000, "output_tokens": 0, "total_tokens": 1_000_000},
+                    },
+                    points_used=Decimal("0.00"),
+                    tokens_used=1_000_000,
+                    create_time=now,
+                    update_time=now,
+                ),
+            ]
+        )
+        db.commit()
+
+        payload = build_dashboard_payload(db, window="7d")
+        econ = payload["economics"]
+        assert econ["cost_usd"] == 1.0
+        assert econ["priced_calls"] == 1
+        assert econ["unpriced_calls"] == 0
+        # 仅 1 次平台调用（另 1 次为 BYOK），单次均摊成本应为 $1.0 而非 $0.5。
+        assert econ["avg_cost_per_call_usd"] == 1.0
+
+        with pytest.raises(AppException) as exc_info:
+            create_feature_task(db, user, "ai_chat", payload=SimpleNamespace(model_dump=lambda: {}))
+        assert exc_info.value.code == 400
     finally:
         db.close()
 

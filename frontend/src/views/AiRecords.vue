@@ -56,10 +56,6 @@ const featureLabels: Record<string, string> = {
   generate_resume: "AI 简历生成",
   import_resume: "导入简历",
   ai_chat: "简历对话",
-  resume_score: "简历诊断",
-  jd_optimize: "JD 匹配",
-  resume_translate: "简历翻译",
-  section_optimize: "AI 润色",
   redeem: "兑换码充值",
   admin_grant_all: "全员发放",
   admin_grant_all_revoke: "全员发放撤回",
@@ -111,14 +107,12 @@ function resumeDisplayName(item: AiRecord, fallback = "—") {
 }
 
 function isByokRecord(item: AiRecord) {
+  if (item.billing_mode === "byok") return true
+  if (item.billing_mode === "platform") return false
   const input = (item.input_data || {}) as Record<string, unknown>
   if (input.billing_mode === "byok") return true
   if (input.billing_mode === "platform") return false
-  if (input.byok || input.user_model_id) return true
-  if (input.billing_mode == null) {
-    return item.task_type === "ai_chat" && item.status === "success" && Number(item.points_used || 0) === 0
-  }
-  return false
+  return Boolean(input.byok || input.user_model_id)
 }
 
 function modelCaption(item: { model_name?: string | null }) {
@@ -246,7 +240,7 @@ async function redeem() {
 }
 
 function formatRuleCost(rule: any): string {
-  if (rule.feature_type === "ai_chat" || rule.display_name === "AI 对话") {
+  if (rule.feature_type === "ai_chat") {
     return "按所选平台模型单价计费（自带模型 0 点）"
   }
   const base = rule.points_per_call || 0
@@ -285,7 +279,7 @@ onMounted(() => refresh())
                 <span>累计获得 <strong class="font-semibold tabular-nums text-zinc-800">{{ earned }}</strong> 点</span>
                 <span>累计消耗 <strong class="font-semibold tabular-nums text-zinc-800">{{ spent }}</strong> 点</span>
               </div>
-              <div class="ai-records-hint mt-3 text-sm text-zinc-700 break-words whitespace-pre-wrap" v-html="sanitizeRichHtml(summary?.hint) || '1 元约等于 100 Flow Points，具体扣点以后台规则为准。'"></div>
+              <div class="ai-records-hint mt-3 text-sm text-zinc-700 break-words whitespace-pre-wrap" v-html="sanitizeRichHtml(summary?.hint) || '1 元约等于 1000 Flow Points，具体扣点以后台规则为准。'"></div>
             </div>
             <span class="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white text-blue-600 border border-zinc-100 ring-1 ring-blue-600/10 hover:scale-[1.02] transition duration-100 group">
               <FlowPointIcon class="relative h-7 w-7 text-blue-600 transform group-hover:rotate-3 transition-transform duration-100" />

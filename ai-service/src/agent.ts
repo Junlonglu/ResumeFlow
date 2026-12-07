@@ -62,6 +62,8 @@ export interface ChatTurnOutcome {
   toolCalls: number;
   toolQuality: ToolQualityStep[];
   timing?: TurnTiming;
+  /** 模型通过 use_skill 工具动态加载的首个内置技能 id，供非斜杠自然语言回合归因。 */
+  firstSkillId?: string;
 }
 
 export interface TaskAgentInput {
@@ -283,6 +285,7 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
   let text = "";
   let turnTimer: NodeJS.Timeout | undefined;
   let turnTimedOut = false;
+  let firstSkillId: string | undefined;
   let sawError = false;
   let turnError: string | undefined;
   let lastStopReason: string | undefined;
@@ -394,6 +397,7 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
               return typeof details?.skill === "string" ? details.skill : undefined;
             })()
           : undefined;
+      if (loadedSkillId && !firstSkillId) firstSkillId = loadedSkillId;
       trace?.toolResult({
         callId: event.toolCallId,
         name: event.toolName,
@@ -504,7 +508,15 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
       taskSuccess,
       taskSuccessBasis,
     });
-    return { usage: reportedUsage, failed: true, error: turnError, toolCalls: toolCallCount, toolQuality: toolQualitySteps(toolTrace), timing };
+    return {
+      usage: reportedUsage,
+      failed: true,
+      error: turnError,
+      toolCalls: toolCallCount,
+      toolQuality: toolQualitySteps(toolTrace),
+      timing,
+      ...(firstSkillId ? { firstSkillId } : {}),
+    };
   }
   const { taskSuccess, taskSuccessBasis } = computeTaskSuccess({
     outcome: "ok",
@@ -520,7 +532,14 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
     taskSuccess,
     taskSuccessBasis,
   });
-  return { usage: finalUsage, failed: false, toolCalls: toolCallCount, toolQuality: toolQualitySteps(toolTrace), timing };
+  return {
+    usage: finalUsage,
+    failed: false,
+    toolCalls: toolCallCount,
+    toolQuality: toolQualitySteps(toolTrace),
+    timing,
+    ...(firstSkillId ? { firstSkillId } : {}),
+  };
 }
 
 export async function runTask(input: TaskAgentInput, emit: Emit, signal?: AbortSignal): Promise<ModelUsage[]> {

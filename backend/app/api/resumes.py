@@ -226,6 +226,7 @@ def import_resume_file(
                 "model": ai_config.model_ref or ai_config.name,
                 "model_config_id": ai_config.id,
                 "model_name": ai_config.name,
+                "billing_mode": "platform",
                 "request_input_tokens": request_tokens,
             },
         )

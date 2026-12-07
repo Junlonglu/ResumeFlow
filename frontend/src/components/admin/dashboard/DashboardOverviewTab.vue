@@ -61,7 +61,7 @@ const hasTrend = computed(() => props.dashboard.daily.some((day) => day.resumes 
     </div>
 
     <div class="grid items-start gap-5 lg:grid-cols-5">
-      <DashboardCard class="lg:col-span-3" title="AI 功能分布" tip="对话回合按快捷指令拆分，历史任务按原任务类型统计。">
+      <DashboardCard class="lg:col-span-3" title="AI 功能分布" tip="对话回合按子指令拆分，其余任务按任务类型统计。">
         <template #actions>
           <button
             type="button"

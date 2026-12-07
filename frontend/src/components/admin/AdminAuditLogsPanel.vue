@@ -5,7 +5,7 @@ import AppDialog from "@/components/ui/dialog/AppDialog.vue"
 import Button from "@/components/ui/button/Button.vue"
 import Select from "@/components/ui/select/Select.vue"
 import AdminListCard from "@/components/admin/AdminListCard.vue"
-import { getAdminAuditLogsApi, type AdminAuditLog } from "@/api/admin"
+import { getAdminAuditLogsApi, getAdminAuditLogsMetaApi, type AdminAuditLog } from "@/api/admin"
 import { useAdminPagedList } from "@/composables/useAdminPagedList"
 import { formatDate } from "@/utils/adminFormat"
 
@@ -15,8 +15,7 @@ const keyword = ref("")
 const targetType = ref("")
 const detail = ref<AdminAuditLog | null>(null)
 
-const targetTypeOptions = [
-  { label: "全部对象", value: "" },
+const FALLBACK_TARGET_TYPES = [
   { label: "用户", value: "user" },
   { label: "点数", value: "points" },
   { label: "点数规则", value: "point_rule" },
@@ -32,6 +31,24 @@ const targetTypeOptions = [
   { label: "岗位预设", value: "resume_starter" },
   { label: "运维清扫", value: "maintenance" },
 ]
+const targetTypeOptions = ref([{ label: "全部对象", value: "" }, ...FALLBACK_TARGET_TYPES])
+let metaLoaded = false
+
+async function ensureMetaLoaded() {
+  if (metaLoaded) return
+  try {
+    const meta = await getAdminAuditLogsMetaApi()
+    if (meta && Array.isArray(meta.target_types) && meta.target_types.length) {
+      targetTypeOptions.value = [
+        { label: "全部对象", value: "" },
+        ...meta.target_types.map((item) => ({ label: item.label, value: item.key })),
+      ]
+    }
+    metaLoaded = true
+  } catch {
+    // 审计元数据拉取失败时保留兜底选项，不影响主表加载。
+  }
+}
 
 const { data, loading, error, pageSize, load, changePageSize } = useAdminPagedList<AdminAuditLog>({
   fetchPage: (page, page_size) =>
@@ -43,6 +60,7 @@ const { data, loading, error, pageSize, load, changePageSize } = useAdminPagedLi
     }),
   errorFallback: "操作审计加载失败",
   refreshToken: () => props.refreshToken,
+  beforeFirstLoad: ensureMetaLoaded,
 })
 
 function formatJson(value: unknown): string {

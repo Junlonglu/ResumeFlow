@@ -32,7 +32,11 @@ export type AiRecord = {
   id: number
   task_type: string
   task_label: string
+  feature?: string | null
+  feature_label?: string | null
   status: string
+  billing_status?: string | null
+  billing_mode?: "platform" | "byok" | string
   resume_id?: number
   resume_title?: string
   model_name?: string

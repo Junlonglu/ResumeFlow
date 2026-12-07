@@ -9,9 +9,20 @@ from app.api.admin.common import page_data
 from app.core.database import get_db
 from app.core.response import success
 from app.core.security import get_current_admin
-from app.services.admin_audit_service import list_admin_audit_logs
+from app.services.admin_audit_service import ACTION_LABELS, TARGET_TYPE_LABELS, list_admin_audit_logs
 
 router = APIRouter(prefix="", tags=["admin"], dependencies=[Depends(get_current_admin)])
+
+
+@router.get("/audit-logs/meta")
+def admin_audit_logs_meta():
+    """管理后台「操作审计」筛选元数据，与后端审计标签保持单一来源。"""
+    return success(
+        {
+            "target_types": [{"key": key, "label": label} for key, label in TARGET_TYPE_LABELS.items()],
+            "actions": [{"key": key, "label": label} for key, label in ACTION_LABELS.items()],
+        }
+    )
 
 
 @router.get("/audit-logs")

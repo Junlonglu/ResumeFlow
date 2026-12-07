@@ -241,6 +241,72 @@ def test_skill_names_match_ai_service():
     assert [name for _, name in backend_pairs] == frontend_names
 
 
+def test_ai_task_registry_matches_ai_service():
+    """后端唯一任务注册表必须与 ai-service 的 TaskType 与 RESUME_SKILLS.id 严格一致。"""
+    from app.core.ai_task_registry import AI_CHAT_FEATURE_KEYS, ALL_TASK_TYPE_KEYS
+
+    task_source = _read("ai-service/src/taskPrompts.ts")
+    task_match = re.search(r"export const TASK_TYPES = \[([^\]]+)\]", task_source)
+    assert task_match, "没在 taskPrompts.ts 找到 TASK_TYPES"
+    node_tasks = set(re.findall(r'"([a-z_]+)"', task_match.group(1)))
+    assert node_tasks == (ALL_TASK_TYPE_KEYS - {"ai_chat"}), (
+        f"ai-service TASK_TYPES ({sorted(node_tasks)}) 与后端 ai_task_registry 不一致"
+    )
+
+    skills_source = _read("ai-service/src/skills.ts")
+    node_skill_ids = set(re.findall(r'id: "([a-z_-]+)",\s*\n\s*name: "[^"]+"', skills_source))
+    assert node_skill_ids | {"chat"} == AI_CHAT_FEATURE_KEYS, (
+        f"ai-service RESUME_SKILLS ({sorted(node_skill_ids)}) 与后端 AI_CHAT_FEATURE_KEYS 不一致"
+    )
+
+
+def test_reasoning_efforts_match_across_three_layers():
+    """推理强度档位在后端 schema、前端工具、ai-service 目录三端必须逐字一致。"""
+    from app.schemas.user_ai import REASONING_EFFORTS
+
+    fe_source = _read("frontend/src/utils/reasoningEffort.ts")
+    fe_match = re.search(r"export const REASONING_EFFORTS:[^=]+=\s*\[([^\]]+)\]", fe_source, re.S)
+    assert fe_match, "没在 reasoningEffort.ts 找到 REASONING_EFFORTS"
+    fe_efforts = tuple(re.findall(r'"([a-z]+)"', fe_match.group(1)))
+
+    node_source = _read("ai-service/src/catalog.ts")
+    node_match = re.search(r"export const MODEL_EFFORTS = \[([^\]]+)\]", node_source)
+    assert node_match, "没在 catalog.ts 找到 MODEL_EFFORTS"
+    node_efforts = tuple(re.findall(r'"([a-z]+)"', node_match.group(1)))
+
+    assert fe_efforts == REASONING_EFFORTS, f"前端 {fe_efforts} 与后端 {REASONING_EFFORTS} 不一致"
+    assert node_efforts == REASONING_EFFORTS, f"ai-service {node_efforts} 与后端 {REASONING_EFFORTS} 不一致"
+
+
+def test_chat_feedback_reasons_match_frontend():
+    """点踩原因枚举前后端必须一致，避免点踩写入 L1 轨迹时被静默丢弃。"""
+    from app.schemas.ai_chat import CHAT_FEEDBACK_REASONS
+
+    fe_source = _read("frontend/src/api/ai.ts")
+    fe_match = re.search(r"export const CHAT_FEEDBACK_REASON_OPTIONS[^=]+=\s*\[([^\]]+)\]", fe_source, re.S)
+    assert fe_match, "没在 api/ai.ts 找到 CHAT_FEEDBACK_REASON_OPTIONS"
+    fe_reasons = tuple(re.findall(r'value:\s*"([a-z_]+)"', fe_match.group(1)))
+
+    assert fe_reasons == CHAT_FEEDBACK_REASONS
+
+
+def test_volcengine_plan_paths_match_ai_service():
+    """火山方舟套餐路径前缀在前端预设与 ai-service 识别逻辑两端必须一致。"""
+    fe_source = _read("frontend/src/utils/modelProviders.ts")
+    node_source = _read("ai-service/src/planusage.ts")
+
+    for prefix in ("/api/coding/", "/api/plan/"):
+        assert prefix in fe_source, f"前端 modelProviders.ts 缺少火山方舟套餐路径 {prefix}"
+        assert prefix in node_source, f"ai-service planusage.ts 缺少火山方舟套餐路径 {prefix}"
+
+
+def test_dashboard_pricing_rate_matches_model_pricing():
+    """看板成本反算系数必须与 model_pricing.POINTS_PER_USD_MILLION 同源。"""
+    from app.services import admin_dashboard_service, model_pricing
+
+    assert admin_dashboard_service._POINTS_PER_USD == model_pricing.POINTS_PER_USD_MILLION
+
+
 # ---------------------------------------------------------------------------
 # 部署面：端口暴露与运行身份
 # ---------------------------------------------------------------------------

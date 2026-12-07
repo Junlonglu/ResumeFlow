@@ -10,6 +10,7 @@ from app.api.ai.common import (
     _relay_sse_events,
     _sse_stream_response,
 )
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.response import success
 from app.core.security import get_current_user
@@ -142,7 +143,13 @@ def resume_chat_send_stream(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    enforce_rate_limit("ai_chat", str(current_user.id), limit=30, window_seconds=60, message="AI 对话请求过于频繁，请稍后再试")
+    enforce_rate_limit(
+        "ai_chat",
+        str(current_user.id),
+        limit=settings.rate_limit_ai_chat_per_min,
+        window_seconds=60,
+        message="AI 对话请求过于频繁，请稍后再试",
+    )
     resume = _pkg_attr("get_resume", get_resume)(db, current_user.id, resume_id)
     content = (payload.content or "").strip()
     if not content:
@@ -170,7 +177,13 @@ def resume_chat_regenerate_stream(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    enforce_rate_limit("ai_chat", str(current_user.id), limit=30, window_seconds=60, message="AI 对话请求过于频繁，请稍后再试")
+    enforce_rate_limit(
+        "ai_chat",
+        str(current_user.id),
+        limit=settings.rate_limit_ai_chat_per_min,
+        window_seconds=60,
+        message="AI 对话请求过于频繁，请稍后再试",
+    )
     resume = _pkg_attr("get_resume", get_resume)(db, current_user.id, resume_id)
     events = stream_ai_service_regenerate(
         current_user.id,
@@ -229,7 +242,13 @@ def resume_chat_feedback(
     current_user: User = Depends(get_current_user),
 ):
     """提交或取消对某条助手回复的点赞/点踩与原因标签（同步写入 L1 轨迹）。"""
-    enforce_rate_limit("ai_chat_feedback", str(current_user.id), limit=60, window_seconds=60, message="操作过于频繁，请稍后再试")
+    enforce_rate_limit(
+        "ai_chat_feedback",
+        str(current_user.id),
+        limit=settings.rate_limit_ai_feedback_per_min,
+        window_seconds=60,
+        message="操作过于频繁，请稍后再试",
+    )
     resume = _pkg_attr("get_resume", get_resume)(db, current_user.id, resume_id)
     assistant_message = submit_chat_feedback(
         db,

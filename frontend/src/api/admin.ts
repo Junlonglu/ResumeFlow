@@ -52,6 +52,7 @@ export interface DashboardData {
   // 聚合键：对话回合（ai_chat）取 feature（diagnose/match/optimize/translate/greeting/chat），其余任务取 task_type
   ai_breakdown: Array<{
     task_type: string
+    label?: string
     total: number
     success: number
     failed: number
@@ -112,6 +113,15 @@ export interface AdminResume {
   update_time: string
 }
 
+export interface AdminAiTaskTiming {
+  first_token_ms?: number | null
+  tool_ms?: number | null
+  total_ms?: number | null
+  loader_ms?: number | null
+  session_create_ms?: number | null
+  provider_ttfb_ms?: number | null
+}
+
 export interface AdminAiTask {
   id: number
   user_id: number
@@ -120,9 +130,16 @@ export interface AdminAiTask {
   resume_id?: number
   resume_title?: string | null
   turn_id?: number | null
+  turn_slot?: number | null
   task_type: string
+  task_label?: string
   feature?: string | null
+  feature_label?: string | null
   status: string
+  billing_status?: string
+  billing_status_label?: string
+  billing_mode?: "platform" | "byok" | string
+  billing_mode_label?: string
   model_name?: string
   model_config_name?: string | null
   model_raw_name?: string | null
@@ -132,16 +149,45 @@ export interface AdminAiTask {
   duration_ms?: number | null
   error_message?: string
   input_data: {
-    section_type?: string
-    section_title?: string
     model?: string
+    billing_mode?: string
+    byok?: boolean
     request_input_tokens?: number
     token_usage?: TokenUsage
     tool_calls?: number
+    turn_timing?: AdminAiTaskTiming
   }
   output_data?: Record<string, unknown>
   create_time: string
   update_time: string
+}
+
+export interface AdminAiTaskFeatureMeta {
+  key: string
+  label: string
+  full_label: string
+}
+
+export interface AdminAiTaskTypeMeta {
+  key: string
+  label: string
+  category: "chat" | "one_shot" | "internal" | string
+  user_visible: boolean
+  billable: boolean
+  has_trace: boolean
+  features: AdminAiTaskFeatureMeta[]
+}
+
+export interface AdminAiTasksMeta {
+  task_types: AdminAiTaskTypeMeta[]
+  point_feature_types: Array<{ key: string; label: string; group: "ai" | "points" | string }>
+  billing_statuses: Array<{ key: string; label: string }>
+  billing_modes: Array<{ key: string; label: string }>
+}
+
+export interface AdminAuditLogsMeta {
+  target_types: Array<{ key: string; label: string }>
+  actions: Array<{ key: string; label: string }>
 }
 
 export interface AdminAiTraceEvent {
@@ -150,10 +196,11 @@ export interface AdminAiTraceEvent {
   tool?: string
   category?: string
   ok?: boolean
+  outcome?: string
   duration_ms?: number | null
   ms?: number | null
   message?: string
-  error?: string
+  error?: string | { message?: string }
   at?: string
   [key: string]: unknown
 }
@@ -541,9 +588,13 @@ export const revokeAllUsersFlowPointsGrantApi = (batchNo: string, data: { descri
   request.post<AdminGrantRevokeResult, AdminGrantRevokeResult>(`/admin/users/flow-points/grant-all/${batchNo}/revoke`, data)
 export const getAdminFlowPointTransactionsApi = (params: Record<string, unknown>) => request.get<PageData<AdminFlowPointTransaction>, PageData<AdminFlowPointTransaction>>("/admin/flow-point-transactions", { params })
 export const getAdminResumesApi = (params: Record<string, unknown>) => request.get<PageData<AdminResume>, PageData<AdminResume>>("/admin/resumes", { params })
+export const getAdminAiTasksMetaApi = () =>
+  request.get<AdminAiTasksMeta, AdminAiTasksMeta>("/admin/ai-tasks/meta")
 export const getAdminAiTasksApi = (params: Record<string, unknown>) => request.get<PageData<AdminAiTask>, PageData<AdminAiTask>>("/admin/ai-tasks", { params })
 export const getAdminAiTaskTraceApi = (taskId: number) =>
   request.get<AdminAiTaskTraceDetail, AdminAiTaskTraceDetail>(`/admin/ai-tasks/${taskId}/trace`)
+export const getAdminAuditLogsMetaApi = () =>
+  request.get<AdminAuditLogsMeta, AdminAuditLogsMeta>("/admin/audit-logs/meta")
 export const getAdminAuditLogsApi = (params: Record<string, unknown>) =>
   request.get<PageData<AdminAuditLog>, PageData<AdminAuditLog>>("/admin/audit-logs", { params })
 /**

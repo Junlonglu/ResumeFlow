@@ -14,6 +14,7 @@ from app.api.ai.service_auth import (
     guard_turn_scope,
     require_turn_ticket,
 )
+from app.core.ai_task_registry import resolve_task_billing_mode
 from app.core.database import get_db
 from app.core.exceptions import AppException
 from app.core.response import success
@@ -213,7 +214,7 @@ def _usage_entry_payload(task: AiTask) -> dict[str, Any]:
     billing_mode = data.get("billing_mode") or "platform"
     task_billing_status = getattr(task, "billing_status", BILLING_BILLED)
     return {
-        "pi_model_ref": data.get("model"),
+        "model_ref": data.get("model"),
         "mapped": bool(data.get("mapped")),
         "model_config_id": data.get("model_config_id"),
         "points_used": point_number(task.points_used),
@@ -225,6 +226,14 @@ def _usage_entry_payload(task: AiTask) -> dict[str, Any]:
     }
 
 
+def _is_settled_usage_task(task: AiTask) -> bool:
+    """区分真实计费槽位与失败占位行（失败行会保留 model 排障，但不对应 usage 条目）。"""
+    data = task.input_data or {}
+    if not data.get("model"):
+        return False
+    return task.status != "failed" or "requests" in data or "token_usage" in data
+
+
 def _replay_turn_usage(db: Session, turn_id: int, user_id: int) -> list[dict[str, Any]] | None:
     """这一回合已经结算过就返回既有结果；没结算过返回 None。"""
     tasks = turn_tasks(db, turn_id)
@@ -232,7 +241,7 @@ def _replay_turn_usage(db: Session, turn_id: int, user_id: int) -> list[dict[str
         return None
     if {task.user_id for task in tasks} != {user_id}:
         raise AppException("回合不属于该用户", 409)
-    return [_usage_entry_payload(task) for task in tasks if (task.input_data or {}).get("model")]
+    return [_usage_entry_payload(task) for task in tasks if _is_settled_usage_task(task)]
 
 
 def _record_failed_turn_usage(
@@ -244,10 +253,22 @@ def _record_failed_turn_usage(
     tool_quality: list[dict[str, Any]],
     turn_timing: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """失败回合不计费，只落一条 failed 任务行（遇并发冲突则按重放返回）。"""
+    """失败回合不计费，只落一条 failed 任务行（保留尝试的模型引用以便排障）。"""
+    get_config_fn = _pkg_attr("get_ai_config_by_model_ref", get_ai_config_by_model_ref)
     create_fn = _pkg_attr("create_ai_task", create_ai_task)
     finish_fn = _pkg_attr("finish_ai_task", finish_ai_task)
-    turn_input: dict[str, Any] = {}
+    requested_ref = (payload.requested_ref or "").strip() or None
+    billing_mode = resolve_task_billing_mode(None, requested_ref)
+    config = get_config_fn(db, requested_ref) if (requested_ref and billing_mode == "platform") else None
+    turn_input: dict[str, Any] = {"billing_mode": billing_mode}
+    if requested_ref:
+        turn_input["model"] = requested_ref
+        if config is not None:
+            turn_input["model_name"] = config.name
+            turn_input["model_config_id"] = config.id
+        elif billing_mode == "byok":
+            bare = requested_ref.split("/", 1)[-1]
+            turn_input["model_name"] = f"自带 · {bare}"[:120]
     if payload.tool_calls:
         turn_input["tool_calls"] = payload.tool_calls
     if tool_quality:
@@ -260,8 +281,8 @@ def _record_failed_turn_usage(
             user.id,
             "ai_chat",
             resume_id=payload.resume_id,
-            input_data=turn_input or None,
-            model_name=None,
+            input_data=turn_input,
+            model_name=requested_ref[:120] if requested_ref else None,
             feature=feature,
             turn_id=payload.turn_id,
         )
@@ -294,7 +315,7 @@ def _settle_usage_slot(
 
     ref = f"{item.provider.strip()}/{item.model.strip()}"
     # 用户自带模型（BYOK）：仍记一条 AI 记录用于成功率/功能统计，但不消耗平台 Flow Points。
-    billing_mode = "byok" if item.provider.strip().startswith("byok-") else "platform"
+    billing_mode = resolve_task_billing_mode(None, ref)
     config = get_config_fn(db, ref)
     # 路由组：成员模型可能没有单独的配置映射，此时按请求原始引用（组）的配置结算。
     if config is None and payload.requested_ref:
@@ -314,7 +335,6 @@ def _settle_usage_slot(
     input_data: dict[str, Any] = {
         "model": ref,
         "model_name": display_model_name,
-        "pi_model_ref": ref,
         "token_usage": token_usage,
         "billing_override": config.chat_billing_override() if config else None,
         "billing_mode": billing_mode,
@@ -329,6 +349,8 @@ def _settle_usage_slot(
         input_data["tool_quality"] = tool_quality
     if turn_timing and attach_turn_meta:
         input_data["turn_timing"] = turn_timing
+    # model_name 列统一存规范 model_ref（与 generate_resume / import_resume / chat_summary 一致），
+    # 展示名放在 input_data.model_name，保证后台按模型筛选能准确命中对话任务。
     try:
         task = create_fn(
             db,
@@ -336,7 +358,7 @@ def _settle_usage_slot(
             "ai_chat",
             resume_id=payload.resume_id,
             input_data=input_data,
-            model_name=input_data["model_name"],
+            model_name=ref[:120],
             feature=feature,
             turn_id=payload.turn_id,
             turn_slot=slot,
@@ -363,7 +385,7 @@ def _settle_usage_slot(
     except AppException as exc:
         finish_fn(db, task, "failed", error_message=exc.message)
         return {
-            "pi_model_ref": ref,
+            "model_ref": ref,
             "mapped": config is not None,
             "model_config_id": config.id if config else None,
             "points_used": point_number(task.points_used),
@@ -377,7 +399,7 @@ def _settle_usage_slot(
         refreshed_task = task
     task_billing_status = getattr(refreshed_task, "billing_status", BILLING_BILLED)
     return {
-        "pi_model_ref": ref,
+        "model_ref": ref,
         "mapped": config is not None,
         "model_config_id": config.id if config else None,
         "points_used": point_number(refreshed_task.points_used),
@@ -420,7 +442,7 @@ def report_ai_service_usage(
             if {task.user_id for task in existing_tasks} != {user.id}:
                 raise AppException("回合不属于该用户", 409)
             if payload.status == "failed" or len(existing_tasks) >= len(payload.usage):
-                replayed = [_usage_entry_payload(task) for task in existing_tasks if (task.input_data or {}).get("model")]
+                replayed = [_usage_entry_payload(task) for task in existing_tasks if _is_settled_usage_task(task)]
                 return success({"entries": replayed, "replayed": True})
             existing_by_slot = {int(task.turn_slot or 0): task for task in existing_tasks}
 

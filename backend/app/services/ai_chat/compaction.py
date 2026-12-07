@@ -475,6 +475,7 @@ async def compact_chat_context_sync(
             model_name=task_model_label,
             input_data={
                 "model": task_model_label or "",
+                "billing_mode": "byok" if model_override else "platform",
                 "byok": bool(model_override),
                 "messages": len(payload_messages),
                 "tokens": sum(item.tokens for item in batch),
