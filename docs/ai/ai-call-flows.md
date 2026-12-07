@@ -29,7 +29,7 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
 | 模型目录（provider/baseUrl/apiKey/模型列表） | `ai-service/.pi-agent/models.json`（volume 挂载） | 管理后台「服务商接入」经 backend 代理 CRUD | 纯 UI CRUD：frontend `AiCatalogPanel.vue`（列表容器 + 一次只开一张的展开控制）/ `AiProviderCard.vue`（摘要行 + 展开成表单）→ backend `admin/ai_configs.py` 的 `/admin/ai-catalog/*` → `call_catalog`（`ai_service_client.py`）→ ai-service `/v1/catalog*`（`src/routes/catalog.ts`），写后 `rebuildRuntime()` 热生效，无需重启；一次保存只发一条写请求：provider 的 POST/PUT 带 `models { added, removed, patches }`，ai-service 在同一个 `mutateCatalog` 里改资料→加新 id→删取消勾选的；拉上游列表走 `POST /v1/catalog/remote-models`，用卡片里填的地址与密钥，不要求先保存；返回的每个模型都带 models.dev 的上下文窗口/最大输出/输入模态，卡片据此自动填好资料 |
 | 模型定价（每个 ref 的价格、是否上架、谁是默认、上下文条数） | MySQL `ai_model_configs` 表 | 管理后台「模型定价」 | `AiModelConfig`（`backend/app/models/ai_config.py`），**`model_ref` 唯一**（0041 迁移），一个目录模型一行；表由 `GET/PUT /admin/model-pricing`（`admin/ai_configs.py`）整表读写，目录里有几个模型就有几行，未定价的按兜底价；运行时快照由 `get_active_ai_config`（`ai_config_service.py`）读取，Redis 缓存 |
 | 历史注入条数（`context_messages`） | 同上表，每行一个值（1..40） | 管理后台「模型定价」→ 行尾 `›` → 更多 | `resolve_context_message_limit()`（`ai_chat/compaction.py`）先读所选模型的 `context_messages`，没配回落 `AI_SERVICE_CONTEXT_MESSAGES`（默认 12，只有 env、无界面）；**它与 Token 预算共同作为同步压缩护栏**：发消息前若未压缩历史超过 `12,000 tokens`（小窗口模型自动收紧）或超过 `limit + 12` 条，即触发 `compact_chat_context_sync`（保留最新约 `4,000 tokens` 且不超过 `limit` 条原文，触发前不踢头）。注意保存整表会把值写死到每行，之后改 env 只影响新出现的模型行（前端初始值取 `defaults.context_messages`） |
-| 计费规则（每功能兜底价） | MySQL `flow_point_rules` 表 | 管理后台「积分规则」 | 兜底价：生成 100 点/次、导入 50 点/次、对话 5 点/次+百万 token 费率（`DEFAULT_POINT_RULES`，`flow_points_service.py`） |
+| 计费规则（每功能兜底价） | MySQL `flow_point_rules` 表 | 管理后台「积分规则」 | 兜底价：生成 10 点/次、导入 5 点/次、对话 1 点/次 + 输入 500/百万 + 输出 1000/百万（`DEFAULT_POINT_RULES`，`flow_points_service.py`） |
 | Provider 模式 | 环境变量 `PI_PROVIDER`（faux/real） | 根目录 .env → docker compose 注入 | faux=本地确定性演示模型（`src/faux.ts`）；real=从 models.json 加载真实模型（`src/real.ts`） |
 
 定价优先级：**模型级定价（`ai_model_configs.chat_points_per_*`）逐键覆盖 `flow_point_rules`**，逻辑在 `calculate_points` 的 `pricing_override` 参数（`flow_points_service.py`），override 数据来自 `AiChatModelConfig.chat_billing_override()`（`ai_config_service.py`）。
@@ -38,7 +38,7 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
 
 `get_ai_config_by_model_ref`（`ai_config_service.py`）**曾经带 `is_active` 过滤**：`is_active` 语义是「默认对话模型」，全局只有一行，于是只有默认模型的自定义价格生效，用户在选型器里选的其他模型一律按兜底价扣——运营改完价、账单不变。之后按 `model_ref` 唯一索引直取，不再看 `is_active`。
 
-建议价的折算口径在 `backend/app/services/model_pricing.py`：`点数/百万 = 上游美元价 × 7.2 × 3 ÷ 0.001`（即 ×21600，1 点 ≈ ¥0.001、加成 3 倍），起扣按一轮 6k token 系统提示折算并向上取整到 10 点；上游没有价格时**不给建议**，宁可让运营自己填。
+建议价的折算口径在 `backend/app/services/model_pricing.py`：`点数/百万 = 上游美元价 × 7.2 × 3 ÷ 0.01`（即 ×2160，1 点 ≈ ¥0.01、加成 3 倍），起扣按一轮 6k token 系统提示折算并向上取整到整数点（最低 1 点）；上游没有价格时**不给建议**，宁可让运营自己填。
 
 ## 2. 对话流程（AI 助手）
 
@@ -48,7 +48,7 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
 2. API 层 `frontend/src/api/ai.ts`：
    - `sendResumeChatMessageStreamApi` → `POST /api/ai/resume-chat/{id}/messages/stream`
    - `regenerateResumeChatMessageStreamApi` → `.../messages/{message_id}/regenerate/stream`
-   - 两者都走 `postAiStream`：**fetch + ReadableStream 按块读 SSE**（POST + Bearer 鉴权，非 EventSource），事件类型 `start / delta / phase / result / error`。
+   - 两者都走 `postAiStream`：**fetch + ReadableStream 按块读 SSE**（POST + Bearer 鉴权，非 EventSource），事件类型 `start / delta / phase / result / billing / error`。
 3. 图片附件先经 `uploadAiChatImageApi`（`api/file.ts`）→ `POST /files/upload-ai-chat-image` 存 MinIO，对话请求只带附件引用。
 
 ### 2.2 backend（backend/app/api/ai/ + services/ai_chat_service.py）

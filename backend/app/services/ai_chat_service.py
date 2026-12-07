@@ -330,6 +330,7 @@ def build_ai_service_context(
         "after_id": summary_message_id,
         "session_id": session_id,
         "sign_attachments": False,
+        "include_billing": False,
     }
     if before_id is not None:
         list_kwargs["before_id"] = before_id

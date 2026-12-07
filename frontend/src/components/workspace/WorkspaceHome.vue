@@ -18,7 +18,7 @@ const store = useResumeStore()
 const { openDrawer } = useWorkspaceDrawer()
 const { openCreate } = useWorkspaceCreate()
 // 和编辑器共用一套模型选择：首页选的模型，进编辑器后还是它。
-const { selectedKey, modelChoices, supportsImages, load: loadChatModels } = useChatModels()
+const { selectedKey, chatModels, modelChoices, supportsImages, load: loadChatModels } = useChatModels()
 
 const composerRef = ref<InstanceType<typeof AiComposer> | null>(null)
 const busy = ref(false)
@@ -107,6 +107,7 @@ async function submit(content: string, attachments: AiChatAttachment[]) {
         class="mt-6"
         :loading="busy"
         :model-choices="modelChoices"
+        :chat-models="chatModels"
         :supports-multimodal="supportsImages"
         :show-session-actions="false"
         placeholder="例如：帮我写一份面向字节跳动后端实习的简历，我在校做过两个分布式项目……"

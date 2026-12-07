@@ -62,6 +62,24 @@ const regenerateSource = ref<ChatMessage | null>(null)
 /** 用户停留在底部时才在流式输出期间自动追尾；向上翻阅历史时不抢滚动条。 */
 const pinnedToBottom = ref(true)
 
+const activeContextMessageLimit = computed(() => {
+  const models = props.chatModels || []
+  const key = props.selectedModelId == null ? "" : String(props.selectedModelId)
+  const matched =
+    (key.startsWith("p:")
+      ? models.find((item) => item.id === Number(key.slice(2)))
+      : /^\d+$/.test(key)
+        ? models.find((item) => item.id === Number(key))
+        : undefined) ?? models[0]
+  return matched?.context_messages && matched.context_messages > 0 ? matched.context_messages : 12
+})
+
+const estimatedContextChars = computed(() => {
+  const settled = props.messages.filter((item) => !item.streaming)
+  const limit = activeContextMessageLimit.value
+  return settled.slice(-limit).reduce((sum, item) => sum + (item.content?.length || 0), 2000)
+})
+
 function onListScroll() {
   const list = listRef.value
   if (!list) return
@@ -355,7 +373,7 @@ watch(
               <div class="message-bubble relative text-[13px] md:text-[14.5px] leading-relaxed transition" :class="message.role === 'user' ? 'rounded-xl bg-zinc-100 px-3.5 py-2 text-zinc-900 md:px-4 md:py-2.5' : 'text-zinc-800'">
                 <p v-if="message.role === 'user'" class="whitespace-pre-wrap break-words">{{ message.content }}</p>
                 <template v-else>
-                  <ChatTurnMeta :timing="message.timing" :streaming="message.streaming" :started-at="message.startedAt" />
+                  <ChatTurnMeta :timing="message.timing" :billing="message.billing" :streaming="message.streaming" :started-at="message.startedAt" />
                   <ThinkingProcess :text="message.thinking || ''" :streaming="message.streaming" />
                   <ToolSteps :steps="message.tool_trace || []" :streaming="message.streaming" :status="liveStatus(message)" />
                   <div v-if="message.content" class="chat-markdown break-words" v-html="renderMarkdown(message.content)" />
@@ -551,6 +569,7 @@ watch(
           :model-choices="modelChoices"
           :chat-models="chatModels"
           :has-messages="messages.length > 0"
+          :context-chars="estimatedContextChars"
           :regenerate="Boolean(regenerateSource)"
           :selected-model-id="selectedModelId"
           :supports-multimodal="supportsMultimodal"

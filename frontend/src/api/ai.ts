@@ -166,6 +166,15 @@ export interface PendingQuestion {
   hint?: string
 }
 
+/** 单轮对话结算摘要（流式末尾 billing 事件或历史消息聚合返回）。 */
+export interface ChatTurnBilling {
+  points_used: number
+  tokens_used: number
+  input_tokens: number
+  output_tokens: number
+  billing_mode: "platform" | "byok"
+}
+
 /** 补充信息框提交的一条回答。 */
 export interface QuestionAnswer {
   question: string
@@ -180,6 +189,7 @@ type StreamCallbacks<T = any> = {
   onThinking?: (text: string) => void
   onTool?: (step: ToolStep) => void
   onResult?: (data: T) => void
+  onBilling?: (billing: ChatTurnBilling) => void
   /** 取消信号：切简历 / 关面板时中断请求，reader 不再往 store 里写。 */
   signal?: AbortSignal
 }
@@ -281,12 +291,19 @@ async function postAiStream<T = any>(path: string, data: any, callbacks: StreamC
     if (event.type === "phase") callbacks.onPhase?.(String(event.phase || ""), String(event.text || ""))
     if (event.type === "thinking") callbacks.onThinking?.(String(event.text || ""))
     if (event.type === "tool") callbacks.onTool?.(event.data as ToolStep)
+    if (event.type === "billing" && event.data && typeof event.data === "object") {
+      callbacks.onBilling?.(event.data as ChatTurnBilling)
+      // 已收到正文 result 时收到 billing 即刻结束流读取，无需多等一次 EOF 往返。
+      return finalResult !== null
+    }
     if (event.type === "result") {
       finalResult = event.data as T
       callbacks.onResult?.(finalResult)
-      return true
+      // 注册了 onBilling 时继续读完流尾部的 billing 结算帧，否则沿用立即返回行为。
+      return !callbacks.onBilling
     }
     if (event.type === "error") {
+      if (finalResult) return true
       const code = Number(event.code || 0)
       const msg = event.message || "AI 生成失败"
       throw code ? new ApiError(msg, code, code) : new Error(msg)
@@ -309,24 +326,32 @@ async function postAiStream<T = any>(path: string, data: any, callbacks: StreamC
   }
 
   try {
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split("\n")
-      buffer = lines.pop() || ""
-      for (const line of lines) {
-        if (handleLine(line)) {
-          return finalResult as T
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split("\n")
+        buffer = lines.pop() || ""
+        for (const line of lines) {
+          if (handleLine(line)) {
+            return finalResult as T
+          }
         }
       }
-    }
-    buffer += decoder.decode()
-    if (buffer.length > 0 && handleLine(buffer)) {
-      return finalResult as T
-    }
-    if (dispatchEvent()) {
-      return finalResult as T
+      buffer += decoder.decode()
+      if (buffer.length > 0 && handleLine(buffer)) {
+        return finalResult as T
+      }
+      if (dispatchEvent()) {
+        return finalResult as T
+      }
+    } catch (err) {
+      // 正文 result 已落库到达时，流尾等待 billing 期间的断连/解析波动不得推翻已成功的回合。
+      if (finalResult !== null && !callbacks.signal?.aborted) {
+        return finalResult
+      }
+      throw err
     }
     if (!finalResult) throw new Error("AI 未返回有效结果")
     return finalResult

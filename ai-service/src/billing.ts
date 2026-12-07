@@ -55,7 +55,83 @@ function usageSummary(usage: ModelUsage[]): string {
     .join(";");
 }
 
-export async function reportUsage(deps: UsageReportDeps, payload: UsageReportPayload): Promise<boolean> {
+export interface UsageReportEntry {
+  model_ref?: string;
+  points_used?: number;
+  tokens_used?: number;
+  billing_mode?: string;
+  billed?: boolean;
+  error?: string;
+}
+
+export interface UsageReportResult {
+  ok: boolean;
+  entries: UsageReportEntry[];
+}
+
+export interface TurnBillingSummary {
+  points_used: number;
+  tokens_used: number;
+  input_tokens: number;
+  output_tokens: number;
+  billing_mode: "platform" | "byok";
+}
+
+function isSettledEntry(entry: UsageReportEntry): boolean {
+  if (!entry || typeof entry !== "object") return false;
+  if (entry.error) return false;
+  if (entry.billing_mode === "byok") return true;
+  return entry.billed === true;
+}
+
+export function summarizeTurnBilling(usage: ModelUsage[], entries: UsageReportEntry[]): TurnBillingSummary | null {
+  // 无有效结算条目或存在扣费失败（HTTP 200 但 billed=false/error）时不推送假 0 点账单。
+  if (!entries.length || !entries.every(isSettledEntry)) return null;
+
+  let pointsUsed = 0;
+  let entryTokensUsed = 0;
+  for (const entry of entries) {
+    const val = Number(entry.points_used ?? 0);
+    if (Number.isFinite(val)) pointsUsed += val;
+    const tok = Number(entry.tokens_used ?? 0);
+    if (Number.isFinite(tok) && tok > 0) entryTokensUsed += Math.round(tok);
+  }
+  let inputTokens = 0;
+  let outputTokens = 0;
+  for (const item of usage) {
+    inputTokens += Number(item.input_tokens || 0);
+    outputTokens += Number(item.output_tokens || 0);
+  }
+  const hasPlatformEntry = entries.some((entry) => entry.billing_mode === "platform");
+  const hasByokEntry = entries.some((entry) => entry.billing_mode === "byok");
+  const allUsageByok = usage.length > 0 && usage.every((item) => item.provider.toLowerCase().startsWith("byok-"));
+  const billingMode: "platform" | "byok" = hasPlatformEntry
+    ? "platform"
+    : hasByokEntry || allUsageByok
+      ? "byok"
+      : "platform";
+  return {
+    points_used: Math.round(pointsUsed * 100) / 100,
+    // 优先使用后端结算返回的 tokens_used，兜底用 input + output，与后端 build_token_usage 口径保持一致。
+    tokens_used: entryTokensUsed > 0 ? entryTokensUsed : inputTokens + outputTokens,
+    input_tokens: inputTokens,
+    output_tokens: outputTokens,
+    billing_mode: billingMode,
+  };
+}
+
+async function parseUsageEntries(resp: Response): Promise<UsageReportEntry[]> {
+  try {
+    const body = (await resp.json()) as { code?: unknown; data?: { entries?: unknown }; entries?: unknown } | null;
+    if (typeof body?.code === "number" && body.code !== 200) return [];
+    const raw = body?.data?.entries ?? body?.entries;
+    return Array.isArray(raw) ? (raw as UsageReportEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function reportUsageWithResult(deps: UsageReportDeps, payload: UsageReportPayload): Promise<UsageReportResult> {
   const url = `${deps.fastapiBaseUrl.replace(/\/+$/, "")}/api/ai/service/usage`;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     let resp: Response;
@@ -78,25 +154,32 @@ export async function reportUsage(deps: UsageReportDeps, payload: UsageReportPay
           `[vitaflow-ai] RECONCILE usage report unreachable after ${MAX_ATTEMPTS} attempts:`,
           JSON.stringify({ user_id: payload.user_id, resume_id: payload.resume_id, turn_id: payload.turn_id, feature: payload.feature, usage: usageSummary(payload.usage), error: String(err) }),
         );
-        return false;
+        return { ok: false, entries: [] };
       }
       await delay(backoffMs(attempt, null));
       continue;
     }
-    if (resp.ok) return true;
+    if (resp.ok) {
+      return { ok: true, entries: await parseUsageEntries(resp) };
+    }
     // 4xx 属鉴权或结构错误，重试无意义，直接放弃。
     if (!retryableStatus(resp.status)) {
       console.error(`[vitaflow-ai] usage report rejected by FastAPI (status ${resp.status})`);
-      return false;
+      return { ok: false, entries: [] };
     }
     if (attempt === MAX_ATTEMPTS - 1) {
       console.error(
         `[vitaflow-ai] RECONCILE usage report failed after ${MAX_ATTEMPTS} attempts (last status ${resp.status}):`,
         JSON.stringify({ user_id: payload.user_id, resume_id: payload.resume_id, turn_id: payload.turn_id, feature: payload.feature, usage: usageSummary(payload.usage) }),
       );
-      return false;
+      return { ok: false, entries: [] };
     }
     await delay(backoffMs(attempt, resp.headers.get("retry-after")));
   }
-  return false;
+  return { ok: false, entries: [] };
+}
+
+export async function reportUsage(deps: UsageReportDeps, payload: UsageReportPayload): Promise<boolean> {
+  const result = await reportUsageWithResult(deps, payload);
+  return result.ok;
 }

@@ -1,4 +1,5 @@
-import type { AiChatAttachment, ChatFeedbackRating, ChatFeedbackReason, PendingQuestion, ToolStep } from "@/api/ai"
+import type { AiChatAttachment, ChatFeedbackRating, ChatFeedbackReason, ChatTurnBilling, PendingQuestion, ToolStep } from "@/api/ai"
+export type { ChatTurnBilling }
 
 /**
  * 一次消息最多附带的图片数。
@@ -50,6 +51,8 @@ export type ChatMessage = {
   feedback_reason?: ChatFeedbackReason | null
   /** 回合耗时分解（后端落库）：total_ms / first_token_ms / tool_ms … */
   timing?: Record<string, number | null>
+  /** 本轮真实扣点与 Token 消耗（流式收尾 billing 事件或历史查询聚合）。 */
+  billing?: ChatTurnBilling | null
   /** 本回合开始时间戳，仅流式期间用于本地计时。 */
   startedAt?: number
 }

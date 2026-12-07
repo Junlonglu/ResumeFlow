@@ -2,16 +2,22 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.ai_task_registry import resolve_task_billing_mode
 from app.core.exceptions import AppException
 from app.models.ai_chat import AiChatMessage, AiChatSession
+from app.models.ai_task import AiTask
 from app.models.resume import Resume
-from app.schemas.ai_chat import AiChatMessageOut
+from app.schemas.ai_chat import AiChatMessageOut, AiChatTurnBilling
+from app.services.ai.token_usage import normalize_token_usage
 from app.services.ai_chat.common import _message_out
+from app.services.ai_task_service import BILLING_BILLED, BILLING_NONE
+from app.services.flow_points_service import point_amount, point_number
 
 DEFAULT_CHAT_SESSION_TITLE = "新对话"
 # 历史遗留的默认标题：这些标题仍视为「未命名」，首条用户消息会覆盖成自动标题。
@@ -240,6 +246,72 @@ def get_or_create_chat_session(
     return create_chat_session(db, user_id, resume_id)
 
 
+def _turn_billing_map(db: Session, user_id: int, messages: list[AiChatMessage]) -> dict[int, AiChatTurnBilling]:
+    """按本页助手消息的 turn_id 一次性批量聚合真实扣点与 Token（零 N+1 查询）。"""
+    turn_ids = sorted(
+        {
+            int(msg.turn_id)
+            for msg in messages
+            if msg.role == "assistant" and getattr(msg, "turn_id", None) is not None
+        }
+    )
+    if not turn_ids or not hasattr(db, "execute"):
+        return {}
+    rows = db.execute(
+        select(
+            AiTask.turn_id,
+            AiTask.points_used,
+            AiTask.tokens_used,
+            AiTask.input_data,
+            AiTask.model_name,
+        ).where(
+            AiTask.user_id == user_id,
+            AiTask.task_type == "ai_chat",
+            AiTask.status == "success",
+            AiTask.billing_status.in_((BILLING_BILLED, BILLING_NONE)),
+            AiTask.turn_id.in_(turn_ids),
+        )
+    ).all()
+    if not rows:
+        return {}
+    grouped: dict[int, dict[str, Any]] = {}
+    for turn_id, points_used, tokens_used, input_data, model_name in rows:
+        if turn_id is None:
+            continue
+        tid = int(turn_id)
+        bucket = grouped.setdefault(
+            tid,
+            {
+                "points": Decimal("0.00"),
+                "tokens": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "has_platform": False,
+                "has_byok": False,
+            },
+        )
+        bucket["points"] += point_amount(points_used or 0)
+        usage = normalize_token_usage(input_data or {}, tokens_used or 0)
+        bucket["tokens"] += int(usage["total_tokens"] or 0)
+        bucket["input_tokens"] += int(usage["input_tokens"] or 0)
+        bucket["output_tokens"] += int(usage["output_tokens"] or 0)
+        mode = resolve_task_billing_mode(input_data, model_name)
+        if mode == "byok":
+            bucket["has_byok"] = True
+        else:
+            bucket["has_platform"] = True
+    return {
+        tid: AiChatTurnBilling(
+            points_used=point_number(bucket["points"]),
+            tokens_used=bucket["tokens"],
+            input_tokens=bucket["input_tokens"],
+            output_tokens=bucket["output_tokens"],
+            billing_mode="platform" if bucket["has_platform"] else ("byok" if bucket["has_byok"] else "platform"),
+        )
+        for tid, bucket in grouped.items()
+    }
+
+
 def list_chat_messages(
     db: Session,
     user_id: int,
@@ -250,6 +322,7 @@ def list_chat_messages(
     session_id: int | None = None,
     resume: Any | None = None,
     sign_attachments: bool = True,
+    include_billing: bool = True,
 ) -> list[AiChatMessageOut]:
     session = get_or_create_chat_session(db, user_id, resume_id, session_id)
     query = select(AiChatMessage).where(AiChatMessage.session_id == session.id, AiChatMessage.user_id == user_id)
@@ -259,15 +332,26 @@ def list_chat_messages(
         query = query.where(AiChatMessage.id < before_id)
     messages = list(db.scalars(query.order_by(AiChatMessage.id.desc()).limit(limit)))
     ordered = list(reversed(messages))
+    billing_by_turn = _turn_billing_map(db, user_id, ordered) if include_billing else {}
+
+    def _billing_for(message: AiChatMessage) -> AiChatTurnBilling | None:
+        tid = getattr(message, "turn_id", None)
+        if message.role == "assistant" and tid is not None:
+            return billing_by_turn.get(int(tid))
+        return None
+
     if resume is None:
-        return [_message_out(message, sign_attachments=sign_attachments) for message in ordered]
+        return [
+            _message_out(message, sign_attachments=sign_attachments, billing=_billing_for(message))
+            for message in ordered
+        ]
 
     from app.services.ai_chat.changes import effective_pending_snapshot
     from app.services.ai_chat.common import ACTION_PENDING
 
     out: list[AiChatMessageOut] = []
     for message in ordered:
-        item = _message_out(message)
+        item = _message_out(message, sign_attachments=sign_attachments, billing=_billing_for(message))
         if (
             message.action_status == ACTION_PENDING
             and message.optimized_resume_data

@@ -35,7 +35,18 @@ vi.mock("@/api/ai", async (importOriginal) => {
   }
 })
 
-type StreamCallbacksStub = { signal?: AbortSignal }
+type StreamCallbacksStub = {
+  signal?: AbortSignal
+  onDelta?: (text: string) => void
+  onResult?: (data: any) => void
+  onBilling?: (billing: {
+    points_used: number
+    tokens_used: number
+    input_tokens: number
+    output_tokens: number
+    billing_mode: "platform" | "byok"
+  }) => void
+}
 
 /** 让 mock 的流式请求像真 fetch 一样响应 abort。 */
 function pendingUntilAborted(callbacks?: StreamCallbacksStub) {
@@ -318,5 +329,79 @@ describe("submitFeedback · 按消息串行排队防并发覆盖", () => {
     await pending
     await flushPromises()
     expect(stream.messages.value[0]?.feedback_rating).toBeNull()
+  })
+
+  it("流式末尾收到 onBilling 时在落库后的助手气泡上保留真实扣点", async () => {
+    mockSendStream((callbacks) => {
+      callbacks?.onDelta?.("已为你优化项目描述")
+      callbacks?.onBilling?.({
+        points_used: 2.85,
+        tokens_used: 4100,
+        input_tokens: 3000,
+        output_tokens: 1100,
+        billing_mode: "platform",
+      })
+      return Promise.resolve({
+        user_message_id: 101,
+        assistant_message: { id: 102, role: "assistant", content: "已为你优化项目描述", billing: null },
+      })
+    })
+
+    const { stream } = mountStream()
+    await stream.send("帮我润色项目")
+
+    const assistant = stream.messages.value[stream.messages.value.length - 1]
+    expect(assistant?.billing).toEqual({
+      points_used: 2.85,
+      tokens_used: 4100,
+      input_tokens: 3000,
+      output_tokens: 1100,
+      billing_mode: "platform",
+    })
+  })
+
+  it("收到 onResult 时立即结束流式态，后续到达的 onBilling 异步回填到已落位气泡", async () => {
+    let finishStream!: () => void
+    let capturedCallbacks: StreamCallbacksStub | undefined
+    const payload = {
+      user_message_id: 201,
+      assistant_message: { id: 202, role: "assistant", content: "正文已完成", billing: null },
+    }
+    mockSendStream((callbacks) => {
+      capturedCallbacks = callbacks
+      callbacks?.onDelta?.("正文已完成")
+      callbacks?.onResult?.(payload)
+      return new Promise((resolve) => {
+        finishStream = () => resolve(payload)
+      })
+    })
+
+    const { stream } = mountStream()
+    const sendPromise = stream.send("优化简历")
+    await flushPromises()
+
+    // 流仍在等尾帧 billing，但气泡已经落地、streaming=false，不再卡住 2.5s。
+    const assistant = stream.messages.value[stream.messages.value.length - 1]
+    expect(assistant?.id).toBe(202)
+    expect(assistant?.streaming).toBe(false)
+    expect(assistant?.billing).toBeNull()
+
+    capturedCallbacks?.onBilling?.({
+      points_used: 1.9,
+      tokens_used: 3200,
+      input_tokens: 2200,
+      output_tokens: 1000,
+      billing_mode: "platform",
+    })
+    finishStream()
+    await sendPromise
+
+    expect(stream.messages.value[stream.messages.value.length - 1]?.billing).toEqual({
+      points_used: 1.9,
+      tokens_used: 3200,
+      input_tokens: 2200,
+      output_tokens: 1000,
+      billing_mode: "platform",
+    })
   })
 })

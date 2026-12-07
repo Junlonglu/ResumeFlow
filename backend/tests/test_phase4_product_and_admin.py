@@ -718,8 +718,8 @@ def test_dashboard_avg_cost_excludes_byok_and_one_shot_rejects_chat():
                 model_ref="deepseek/deepseek-chat",
                 is_active=True,
                 is_chat_selectable=True,
-                chat_points_per_million_input_tokens=Decimal("21600"),   # $1 / 1M input
-                chat_points_per_million_output_tokens=Decimal("21600"),  # $1 / 1M output
+                chat_points_per_million_input_tokens=Decimal("2160"),   # $1 / 1M input
+                chat_points_per_million_output_tokens=Decimal("2160"),  # $1 / 1M output
             )
         )
         now = datetime.now()
@@ -738,7 +738,7 @@ def test_dashboard_avg_cost_excludes_byok_and_one_shot_rejects_chat():
                         "billing_mode": "platform",
                         "token_usage": {"input_tokens": 500_000, "output_tokens": 500_000, "total_tokens": 1_000_000},
                     },
-                    points_used=Decimal("21600.00"),
+                    points_used=Decimal("2160.00"),
                     tokens_used=1_000_000,
                     create_time=now,
                     update_time=now,
@@ -776,6 +776,110 @@ def test_dashboard_avg_cost_excludes_byok_and_one_shot_rejects_chat():
         with pytest.raises(AppException) as exc_info:
             create_feature_task(db, user, "ai_chat", payload=SimpleNamespace(model_dump=lambda: {}))
         assert exc_info.value.code == 400
+    finally:
+        db.close()
+
+
+def test_list_chat_messages_enriches_assistant_billing_by_turn_id():
+    """历史对话列表按 turn_id 批量聚合每轮真实扣点与 Token（平台扣点 + BYOK）。"""
+    from app.models.ai_chat import AiChatMessage, AiChatSession
+    from app.services.ai_chat.sessions import list_chat_messages
+
+    db = _make_session()
+    try:
+        user = _seed_user(db, username="chat_bill", email="chat_bill@test.local")
+        session = AiChatSession(id=501, user_id=user.id, resume_id=88, title="测试会话")
+        db.add(session)
+        now = datetime.now()
+        db.add_all(
+            [
+                AiChatMessage(id=601, session_id=501, user_id=user.id, resume_id=88, role="user", content="诊断简历", create_time=now, update_time=now),
+                AiChatMessage(id=602, session_id=501, user_id=user.id, resume_id=88, role="assistant", content="诊断完成", turn_id=601, create_time=now, update_time=now),
+                AiChatMessage(id=603, session_id=501, user_id=user.id, resume_id=88, role="user", content="再润色一下", create_time=now, update_time=now),
+                AiChatMessage(id=604, session_id=501, user_id=user.id, resume_id=88, role="assistant", content="润色完成", turn_id=603, create_time=now, update_time=now),
+                AiChatMessage(id=605, session_id=501, user_id=user.id, resume_id=88, role="user", content="未结算回合", create_time=now, update_time=now),
+                AiChatMessage(id=606, session_id=501, user_id=user.id, resume_id=88, role="assistant", content="内容已交付但扣费待补", turn_id=605, create_time=now, update_time=now),
+                AiTask(
+                    id=9301,
+                    user_id=user.id,
+                    resume_id=88,
+                    turn_id=601,
+                    turn_slot=0,
+                    task_type="ai_chat",
+                    status="success",
+                    billing_status="billed",
+                    model_name="deepseek/deepseek-chat",
+                    input_data={
+                        "model": "deepseek/deepseek-chat",
+                        "billing_mode": "platform",
+                        "token_usage": {"input_tokens": 3000, "output_tokens": 1200, "total_tokens": 4200},
+                    },
+                    points_used=Decimal("3.45"),
+                    tokens_used=4200,
+                    create_time=now,
+                    update_time=now,
+                ),
+                AiTask(
+                    id=9302,
+                    user_id=user.id,
+                    resume_id=88,
+                    turn_id=603,
+                    turn_slot=0,
+                    task_type="ai_chat",
+                    status="success",
+                    billing_status="none",
+                    model_name="byok-u1/gpt-4o",
+                    input_data={
+                        "model": "byok-u1/gpt-4o",
+                        "billing_mode": "byok",
+                        "token_usage": {"input_tokens": 2000, "output_tokens": 800, "total_tokens": 2800},
+                    },
+                    points_used=Decimal("0.00"),
+                    tokens_used=2800,
+                    create_time=now,
+                    update_time=now,
+                ),
+                AiTask(
+                    id=9303,
+                    user_id=user.id,
+                    resume_id=88,
+                    turn_id=605,
+                    turn_slot=0,
+                    task_type="ai_chat",
+                    status="success",
+                    billing_status="failed",
+                    model_name="deepseek/deepseek-chat",
+                    input_data={
+                        "model": "deepseek/deepseek-chat",
+                        "billing_mode": "platform",
+                        "token_usage": {"input_tokens": 1000, "output_tokens": 500, "total_tokens": 1500},
+                    },
+                    points_used=Decimal("0.00"),
+                    tokens_used=1500,
+                    create_time=now,
+                    update_time=now,
+                ),
+            ]
+        )
+        db.commit()
+
+        msgs = list_chat_messages(db, user.id, 88, session_id=501)
+        by_id = {m.id: m for m in msgs}
+        assert by_id[601].billing is None
+        assert by_id[602].billing is not None
+        assert by_id[602].billing.points_used == 3.45
+        assert by_id[602].billing.input_tokens == 3000
+        assert by_id[602].billing.output_tokens == 1200
+        assert by_id[602].billing.billing_mode == "platform"
+        assert by_id[604].billing is not None
+        assert by_id[604].billing.points_used == 0.0
+        assert by_id[604].billing.billing_mode == "byok"
+        # 扣费失败（billing_status=failed）不得伪装成「消耗 0 点」。
+        assert by_id[606].billing is None
+
+        # 上下文构造热路径传 include_billing=False 时跳过聚合，全部为 None。
+        no_billing_msgs = list_chat_messages(db, user.id, 88, session_id=501, include_billing=False)
+        assert all(m.billing is None for m in no_billing_msgs)
     finally:
         db.close()
 

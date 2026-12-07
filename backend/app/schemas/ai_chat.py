@@ -93,6 +93,14 @@ class AiChatFeedbackRequest(BaseModel):
     reason: Optional[ChatFeedbackReason] = None
 
 
+class AiChatTurnBilling(BaseModel):
+    points_used: float = 0.0
+    tokens_used: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    billing_mode: Literal["platform", "byok"] = "platform"
+
+
 class AiChatMessageOut(BaseModel):
     id: int
     role: str
@@ -103,6 +111,7 @@ class AiChatMessageOut(BaseModel):
     pending_info_fragments: Optional[list[dict[str, Any]]] = None
     tool_trace: Optional[list[dict[str, Any]]] = None
     timing: Optional[dict[str, Any]] = None
+    billing: Optional[AiChatTurnBilling] = None
     pending_questions: Optional[list[dict[str, Any]]] = None
     feedback_rating: Optional[str] = None
     feedback_reason: Optional[str] = None

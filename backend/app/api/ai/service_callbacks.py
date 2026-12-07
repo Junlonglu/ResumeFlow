@@ -392,6 +392,7 @@ def _settle_usage_slot(
             "tokens_used": int(task.tokens_used or 0),
             "requests": item.requests,
             "billed": False,
+            "billing_mode": billing_mode,
             "error": exc.message,
         }, None
     refreshed_task = db.get(AiTask, task.id) if isinstance(task, AiTask) else task

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { generateResumeStreamApi, isSilentStreamError } from "@/api/ai"
+import { generateResumeStreamApi, isSilentStreamError, sendResumeChatMessageStreamApi } from "@/api/ai"
 import { showGlobalToast } from "@/utils/toast"
 
 vi.mock("@/utils/toast", () => ({ showGlobalToast: vi.fn() }))
@@ -97,6 +97,72 @@ describe("postAiStream SSE streaming", () => {
     const error = await generateResumeStreamApi({}).catch((err) => err)
     expect(error.message).toBe("余额不足")
     expect(error.status).toBe(402)
+  })
+
+  it("returns immediately once billing arrives after result without waiting for EOF", async () => {
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('event: result\ndata: {"type":"result","data":{"user_message_id":10}}\n\n'))
+        controller.enqueue(
+          encoder.encode(
+            'event: billing\ndata: {"type":"billing","data":{"points_used":1.5,"tokens_used":900,"input_tokens":600,"output_tokens":300,"billing_mode":"platform"}}\n\n',
+          ),
+        )
+        // 刻意不 close，验证收到 billing 后立即返回，不阻塞等 EOF。
+      },
+    })
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        }),
+      ),
+    )
+
+    const onResult = vi.fn()
+    const onBilling = vi.fn()
+    const result = await sendResumeChatMessageStreamApi(1, { content: "hi" }, { onResult, onBilling })
+    expect(result).toEqual({ user_message_id: 10 })
+    expect(onResult).toHaveBeenCalledWith({ user_message_id: 10 })
+    expect(onBilling).toHaveBeenCalledWith({
+      points_used: 1.5,
+      tokens_used: 900,
+      input_tokens: 600,
+      output_tokens: 300,
+      billing_mode: "platform",
+    })
+  })
+
+  it("preserves finalResult if the stream breaks while waiting for trailing billing", async () => {
+    const encoder = new TextEncoder()
+    let step = 0
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (step === 0) {
+          step += 1
+          controller.enqueue(encoder.encode('event: result\ndata: {"type":"result","data":{"user_message_id":42}}\n\n'))
+          return
+        }
+        controller.error(new TypeError("network reset"))
+      },
+    })
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        }),
+      ),
+    )
+
+    const onBilling = vi.fn()
+    const result = await sendResumeChatMessageStreamApi(1, { content: "hi" }, { onBilling })
+    expect(result).toEqual({ user_message_id: 42 })
+    expect(onBilling).not.toHaveBeenCalled()
   })
 })
 

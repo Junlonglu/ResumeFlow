@@ -146,6 +146,7 @@ async function loadSummary() {
   ])
   if (seq !== summarySeq) return
   summary.value = pointSummary
+  userStore.setFlowPoints(pointSummary.balance)
   chatModels.value = capability?.chat_models || []
 }
 
@@ -279,7 +280,7 @@ onMounted(() => refresh())
                 <span>累计获得 <strong class="font-semibold tabular-nums text-zinc-800">{{ earned }}</strong> 点</span>
                 <span>累计消耗 <strong class="font-semibold tabular-nums text-zinc-800">{{ spent }}</strong> 点</span>
               </div>
-              <div class="ai-records-hint mt-3 text-sm text-zinc-700 break-words whitespace-pre-wrap" v-html="sanitizeRichHtml(summary?.hint) || '1 元约等于 1000 Flow Points，具体扣点以后台规则为准。'"></div>
+              <div class="ai-records-hint mt-3 text-sm text-zinc-700 break-words whitespace-pre-wrap" v-html="sanitizeRichHtml(summary?.hint) || '1 元约等于 100 Flow Points，具体扣点以后台规则为准。'"></div>
             </div>
             <span class="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white text-blue-600 border border-zinc-100 ring-1 ring-blue-600/10 hover:scale-[1.02] transition duration-100 group">
               <FlowPointIcon class="relative h-7 w-7 text-blue-600 transform group-hover:rotate-3 transition-transform duration-100" />

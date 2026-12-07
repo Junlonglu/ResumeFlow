@@ -27,5 +27,11 @@ export const useUserStore = defineStore("user", {
     async getUserInfo() {
       this.userInfo = await meApi()
     },
+    /** 同步服务端最新的 Flow Points 余额，确保侧边栏与当前页展示一致。 */
+    setFlowPoints(balance: number | null | undefined) {
+      if (this.userInfo && typeof balance === "number" && Number.isFinite(balance)) {
+        this.userInfo.flow_points = balance
+      }
+    },
   },
 })

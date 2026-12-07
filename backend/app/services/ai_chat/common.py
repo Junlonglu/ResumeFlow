@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.models.ai_chat import AiChatMessage
-from app.schemas.ai_chat import AiChatMessageOut
+from app.schemas.ai_chat import AiChatMessageOut, AiChatTurnBilling
 from app.services.resume_normalization import strip_thinking_text
 from app.services.storage.storage_service import sign_private_url
 
@@ -49,7 +49,12 @@ def _signed_attachments(items: list[Any] | None) -> list[dict[str, Any]]:
     return signed
 
 
-def _message_out(message: AiChatMessage, *, sign_attachments: bool = True) -> AiChatMessageOut:
+def _message_out(
+    message: AiChatMessage,
+    *,
+    sign_attachments: bool = True,
+    billing: AiChatTurnBilling | None = None,
+) -> AiChatMessageOut:
     attachments = _signed_attachments(message.attachments) if sign_attachments else list(message.attachments or [])
     return AiChatMessageOut.model_validate(
         {
@@ -62,6 +67,7 @@ def _message_out(message: AiChatMessage, *, sign_attachments: bool = True) -> Ai
             "pending_info_fragments": getattr(message, "pending_info_fragments", None),
             "tool_trace": message.tool_trace,
             "timing": message.timing,
+            "billing": billing,
             "pending_questions": message.pending_questions,
             "feedback_rating": getattr(message, "feedback_rating", None),
             "feedback_reason": getattr(message, "feedback_reason", None),

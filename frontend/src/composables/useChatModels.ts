@@ -33,6 +33,59 @@ export interface ChatModelChoice {
   meta?: string
 }
 
+export interface ChatTurnEstimate {
+  isByok: boolean
+  min: number
+  max: number
+  label: string
+  tooltip: string
+}
+
+function formatEstimatePoints(value: number): string {
+  if (value >= 10) return String(Math.round(value))
+  const rounded = Math.round(value * 10) / 10
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
+}
+
+/**
+ * 发送前预估单轮对话扣点区间（纯本地估算，不发额外请求）。
+ *
+ * Agent 一轮可能无工具直答（低估）或经历 1~2 次工具往返（高估），给区间比单点数字更真实。
+ */
+export function estimateChatTurnPoints(
+  model: AiChatModelOption | null | undefined,
+  options: { isByok?: boolean; contextChars?: number } = {},
+): ChatTurnEstimate | null {
+  if (options.isByok) {
+    return {
+      isByok: true,
+      min: 0,
+      max: 0,
+      label: "自带 · 0 点",
+      tooltip: "使用自带模型密钥，本轮不消耗平台 Flow Points",
+    }
+  }
+  if (!model) return null
+  const call = Number(model.points_per_call ?? 0)
+  const inRate = Number(model.points_per_million_input_tokens ?? 0)
+  const outRate = Number(model.points_per_million_output_tokens ?? 0)
+  if (!Number.isFinite(call) || !Number.isFinite(inRate) || !Number.isFinite(outRate)) return null
+  if (call === 0 && inRate === 0 && outRate === 0) return null
+
+  // 系统提示 + 简历 JSON + 近期历史 + 当前草稿的粗略输入 Token 预算（最低 3000）
+  const contextChars = Math.max(0, Number(options.contextChars || 0))
+  const baseInputTokens = Math.min(28_000, Math.max(3_000, Math.round(2_500 + contextChars * 0.7)))
+  const minRaw = call + (baseInputTokens / 1_000_000) * inRate + (500 / 1_000_000) * outRate
+  const maxRaw = call + ((baseInputTokens * 2.2) / 1_000_000) * inRate + (2_000 / 1_000_000) * outRate
+  const min = Math.round(minRaw * 100) / 100
+  const max = Math.max(min, Math.round(maxRaw * 100) / 100)
+  const minText = formatEstimatePoints(min)
+  const maxText = formatEstimatePoints(max)
+  const label = minText === maxText ? `约 ${minText} 点/轮` : `约 ${minText}~${maxText} 点/轮`
+  const tooltip = `发前预估（起扣 ${call} 点 · 输入 ${inRate}/百万 · 输出 ${outRate}/百万），实际按真实 Token 结算，多步工具调用会略高`
+  return { isByok: false, min, max, label, tooltip }
+}
+
 /** 将平台模型的单次/百万 token 费率拼成下拉辅助行，便于发送前知情选择。 */
 export function formatPlatformModelPrice(model: AiChatModelOption): string {
   const call = model.points_per_call

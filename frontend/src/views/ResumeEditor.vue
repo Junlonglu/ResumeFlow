@@ -17,6 +17,7 @@ import { TEMPLATE_DEFAULTS, normalizeResumeData, useResumeStore } from "@/stores
 import type { ResumeItem } from "@/types/resume"
 import { useChatStore } from "@/stores/chat"
 import { useEditorStore } from "@/stores/editor"
+import { useUserStore } from "@/stores/user"
 import { exportJsonApi, exportPdfApi } from "@/api/export"
 import { getFlowPointSummaryApi, type AiChatAttachment, type FlowPointSummary, type PendingQuestion, type QuestionAnswer } from "@/api/ai"
 import { duplicateResumeApi, updateResumeApi } from "@/api/resume"
@@ -52,6 +53,7 @@ const { registerOpenAgent, clearOpenAgent } = useWorkspaceBridge()
 const resumeStore = useResumeStore()
 const chatStore = useChatStore()
 const editor = useEditorStore()
+const userStore = useUserStore()
 const showStyle = ref(false)
 const showTemplateModal = ref(false)
 const templates = ref<TemplateItem[]>([])
@@ -268,11 +270,20 @@ const { isMobile, leftPanelWidth, isWide, startResize } = useEditorPanelLayout({
   },
 })
 
+function refreshFlowPointSummary() {
+  getFlowPointSummaryApi()
+    .then((data) => {
+      flowPointSummary.value = data
+      userStore.setFlowPoints(data.balance)
+    })
+    .catch(() => null)
+}
+
 onMounted(() => {
   registerOpenAgent(switchToAgent)
   window.addEventListener("keydown", handleHistoryShortcut)
   document.addEventListener("visibilitychange", refreshPreviewIfDirty)
-  getFlowPointSummaryApi().then((data) => (flowPointSummary.value = data)).catch(() => null)
+  refreshFlowPointSummary()
 })
 
 onUnmounted(() => {
@@ -402,7 +413,7 @@ const {
     showGlobalToast(`本次${kind === "chat" ? "对话" : "重新生成"}消耗了 ${points} 点 Flow Points`, "success")
   },
   onTurnEnd: () => {
-    getFlowPointSummaryApi().then((data) => (flowPointSummary.value = data)).catch(() => null)
+    refreshFlowPointSummary()
   },
   onRestoreDraft: (content, attachments) => {
     chatPanelRef.value?.restoreDraft(content, attachments)

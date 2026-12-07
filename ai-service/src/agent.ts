@@ -27,6 +27,7 @@ export type ChatStreamEvent =
   | { type: "tool"; data: ToolTraceEntry }
   // 一次性任务把 usage 附在 result 事件上，供后端同步结算（不走 reportUsage 回调）。
   | { type: "result"; data: Record<string, unknown>; usage?: ModelUsage[] }
+  | { type: "billing"; data: Record<string, unknown> }
   | { type: "error"; message: string };
 
 export interface AgentInput {

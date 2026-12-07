@@ -8,7 +8,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { reportUsage } from "./billing.js";
+import { reportUsage, reportUsageWithResult, summarizeTurnBilling } from "./billing.js";
 
 const deps = (fetchImpl: typeof globalThis.fetch) => ({
   fetch: fetchImpl,
@@ -147,5 +147,65 @@ describe("reportUsage", () => {
     assert.equal(ok, true);
     const body = JSON.parse(String(calls[0].init.body));
     assert.deepEqual(body.turn_timing, timing);
+  });
+
+  it("reportUsageWithResult parses settled entries and summarizeTurnBilling aggregates points and tokens", async () => {
+    const fetchImpl = (async () =>
+      new Response(
+        JSON.stringify({
+          code: 200,
+          data: {
+            entries: [
+              { model_ref: "deepseek/deepseek-chat", points_used: 2.35, tokens_used: 210, billing_mode: "platform", billed: true },
+            ],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof globalThis.fetch;
+
+    const result = await reportUsageWithResult(deps(fetchImpl), payload);
+    assert.equal(result.ok, true);
+    assert.equal(result.entries.length, 1);
+
+    const summary = summarizeTurnBilling(payload.usage, result.entries);
+    assert.deepEqual(summary, {
+      points_used: 2.35,
+      tokens_used: 210,
+      input_tokens: 160,
+      output_tokens: 50,
+      billing_mode: "platform",
+    });
+
+    const byokSummary = summarizeTurnBilling(
+      [{ ...payload.usage[0], provider: "byok-u1" }],
+      [{ model_ref: "byok-u1/gpt-4o", points_used: 0, billing_mode: "byok", billed: false }],
+    );
+    assert.equal(byokSummary?.billing_mode, "byok");
+    assert.equal(byokSummary?.points_used, 0);
+    // 缺省 tokens_used 时回退 input + output，与后端 build_token_usage 口径一致（不含 cache tokens）。
+    assert.equal(byokSummary?.tokens_used, 210);
+  });
+
+  it("summarizeTurnBilling returns null on empty, failed, or unsettled platform entries", async () => {
+    assert.equal(summarizeTurnBilling(payload.usage, []), null);
+    assert.equal(
+      summarizeTurnBilling(payload.usage, [
+        { model_ref: "deepseek/deepseek-chat", points_used: 0, billing_mode: "platform", billed: false, error: "结算失败" },
+      ]),
+      null,
+    );
+    assert.equal(
+      summarizeTurnBilling(payload.usage, [
+        { model_ref: "deepseek/deepseek-chat", points_used: 0, billing_mode: "platform", billed: false },
+      ]),
+      null,
+    );
+
+    const badJsonFetch = (async () =>
+      new Response("<html>ok</html>", { status: 200, headers: { "content-type": "text/html" } })) as unknown as typeof globalThis.fetch;
+    const badResult = await reportUsageWithResult(deps(badJsonFetch), payload);
+    assert.equal(badResult.ok, true);
+    assert.deepEqual(badResult.entries, []);
+    assert.equal(summarizeTurnBilling(payload.usage, badResult.entries), null);
   });
 });

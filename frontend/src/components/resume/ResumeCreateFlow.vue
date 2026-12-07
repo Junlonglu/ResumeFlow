@@ -19,6 +19,7 @@ import {
   type ResumeStarterRole,
 } from "@/api/resumeStarter"
 import { useResumeStore } from "@/stores/resume"
+import { useUserStore } from "@/stores/user"
 import { useWorkspaceCreate, type CreateEntry } from "@/composables/useWorkspaceCreate"
 import { templateNames } from "@/utils/templateNames"
 import { showGlobalToast } from "@/utils/toast"
@@ -33,6 +34,7 @@ const props = withDefaults(defineProps<{ listenGlobal?: boolean }>(), { listenGl
 const emit = defineEmits<{ created: [resumeId: number] }>()
 
 const router = useRouter()
+const userStore = useUserStore()
 const route = useRoute()
 const store = useResumeStore()
 const { intent, consumeCreateIntent } = useWorkspaceCreate()
@@ -152,7 +154,10 @@ async function ensureTemplates() {
 
 function refreshPoints() {
   getFlowPointSummaryApi()
-    .then((data) => (flowPointSummary.value = data))
+    .then((data) => {
+      flowPointSummary.value = data
+      userStore.setFlowPoints(data.balance)
+    })
     .catch(() => null)
 }
 

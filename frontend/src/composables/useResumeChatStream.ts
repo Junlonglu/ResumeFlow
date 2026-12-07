@@ -11,6 +11,7 @@ import {
   type AiChatAttachment,
   type ChatFeedbackRating,
   type ChatFeedbackReason,
+  type ChatTurnBilling,
   type PendingQuestion,
   type ToolStep,
 } from "@/api/ai"
@@ -174,8 +175,12 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     trace.push({ ...step })
   }
 
-  /** 四个流式回调在发送/重新生成里完全一致，按气泡下标闭包成一份。 */
-  function streamHandlers(assistantIndex: number) {
+  /** 流式回调在发送/重新生成里完全一致，按气泡下标闭包成一份；收到 result 即刻落位，不阻塞在尾帧 billing 上。 */
+  function streamHandlers(
+    assistantIndex: number,
+    controller: AbortController,
+    onResultReady: (data: any) => void,
+  ) {
     const current = () => messages.value[assistantIndex]
     return {
       onDelta: (text: string) => {
@@ -194,6 +199,15 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
         if (assistant) assistant.thinking = (assistant.thinking || "") + text
       },
       onTool: (step: ToolStep) => upsertToolStep(current(), step),
+      onResult: (data: any) => {
+        if (controller.signal.aborted) return
+        onResultReady(data)
+      },
+      onBilling: (billing: ChatTurnBilling) => {
+        if (controller.signal.aborted) return
+        const assistant = current()
+        if (assistant) assistant.billing = billing
+      },
     }
   }
 
@@ -224,8 +238,15 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
       userMessage.id = Number(response.user_message_id)
     }
     const saved = response?.assistant_message
-    if (assistant && saved) Object.assign(assistant, saved, { streaming: false })
-    else if (assistant) assistant.streaming = false
+    const preservedBilling = assistant?.billing ?? saved?.billing ?? null
+    if (assistant && saved) {
+      Object.assign(assistant, saved, {
+        streaming: false,
+        ...(preservedBilling ? { billing: preservedBilling } : {}),
+      })
+    } else if (assistant) {
+      assistant.streaming = false
+    }
     // 兜底：后端偶发没带 timing 时用本地墙钟补齐，顶部用时不能凭空消失。
     if (assistant && !assistant.timing) assistant.timing = { total_ms: Date.now() - startedAt }
 
@@ -311,6 +332,14 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     messages.value.push(pendingUser, pendingAssistant)
     const assistantIndex = messages.value.length - 1
 
+    let settlePromise: Promise<void> | null = null
+    const runSettle = (response: any) => {
+      if (!settlePromise) {
+        settlePromise = settleTurn(response, messages.value[assistantIndex], "chat", stamp, pendingUser)
+      }
+      return settlePromise
+    }
+
     try {
       await options.beforeRequest()
       if (controller.signal.aborted || options.resumeId.value !== targetResumeId) return
@@ -320,9 +349,14 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
         model_config_id: options.modelConfigId.value,
         user_model_id: options.userModelId.value,
         session_id: sessionId,
-      }, { ...streamHandlers(assistantIndex), signal: controller.signal })
+      }, {
+        ...streamHandlers(assistantIndex, controller, (data) => {
+          if (options.resumeId.value === targetResumeId) void runSettle(data)
+        }),
+        signal: controller.signal,
+      })
       if (controller.signal.aborted || options.resumeId.value !== targetResumeId) return
-      await settleTurn(response, messages.value[assistantIndex], "chat", stamp, pendingUser)
+      await runSettle(response)
     } catch (err: unknown) {
       if (isAbortError(err) || options.resumeId.value !== targetResumeId) return
       const assistant = messages.value[assistantIndex]
@@ -408,6 +442,14 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     const assistantIndex = messages.value.length - 1
     const targetSessionId = activeSessionId.value
 
+    let settlePromise: Promise<void> | null = null
+    const runSettle = (response: any) => {
+      if (!settlePromise) {
+        settlePromise = settleTurn(response, messages.value[assistantIndex], "regenerate", startedAt, userMessage)
+      }
+      return settlePromise
+    }
+
     try {
       await options.beforeRequest()
       if (controller.signal.aborted || options.resumeId.value !== targetResumeId) return
@@ -417,9 +459,14 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
         model_config_id: options.modelConfigId.value,
         user_model_id: options.userModelId.value,
         session_id: targetSessionId,
-      }, { ...streamHandlers(assistantIndex), signal: controller.signal })
+      }, {
+        ...streamHandlers(assistantIndex, controller, (data) => {
+          if (options.resumeId.value === targetResumeId) void runSettle(data)
+        }),
+        signal: controller.signal,
+      })
       if (controller.signal.aborted || options.resumeId.value !== targetResumeId) return
-      await settleTurn(response, messages.value[assistantIndex], "regenerate", startedAt, userMessage)
+      await runSettle(response)
     } catch (err: unknown) {
       if (isAbortError(err) || options.resumeId.value !== targetResumeId) return
       // 重新生成会截断后续气泡，本地状态已不可信，直接以服务端为准重载。

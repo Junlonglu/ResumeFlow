@@ -36,7 +36,7 @@ POINT_ZERO = Decimal("0.00")
 DEFAULT_POINT_RULES: dict[str, dict[str, Any]] = {
     "generate_resume": {
         "display_name": task_type_label("generate_resume"),
-        "points_per_call": 100,
+        "points_per_call": 10,
         "points_per_1k_tokens": 0,
         "points_per_million_tokens": 0,
         "points_per_million_input_tokens": 0,
@@ -44,7 +44,7 @@ DEFAULT_POINT_RULES: dict[str, dict[str, Any]] = {
     },
     "import_resume": {
         "display_name": task_type_label("import_resume"),
-        "points_per_call": 50,
+        "points_per_call": 5,
         "points_per_1k_tokens": 0,
         "points_per_million_tokens": 0,
         "points_per_million_input_tokens": 0,
@@ -52,10 +52,10 @@ DEFAULT_POINT_RULES: dict[str, dict[str, Any]] = {
     },
     "ai_chat": {
         "display_name": task_type_label("ai_chat"),
-        "points_per_call": 5,
+        "points_per_call": 1,
         "points_per_1k_tokens": 0,
-        "points_per_million_tokens": 1000,
-        "points_per_million_input_tokens": 1000,
+        "points_per_million_tokens": 500,
+        "points_per_million_input_tokens": 500,
         "points_per_million_output_tokens": 1000,
     },
 }

@@ -10,7 +10,7 @@ import express from "express";
 import type { ImageContent } from "@earendil-works/pi-ai/compat";
 import { modelEffortOf, readCatalog } from "./catalog.js";
 import { runChat, runTask, type ChatRuntime } from "./agent.js";
-import { reportUsage } from "./billing.js";
+import { reportUsage, reportUsageWithResult, summarizeTurnBilling } from "./billing.js";
 import { runHandler, sendEvent, sendKeepalive } from "./httpErrors.js";
 import { loadConfig } from "./config.js";
 import { createFauxRuntime } from "./faux.js";
@@ -367,8 +367,6 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
     controller.signal,
   );
   const clientAborted = controller.signal.aborted && controller.signal.reason !== "server_shutdown";
-  stopHeartbeat();
-  res.end();
   if (requestedRef && modelRef) {
     if (outcome.failed) noteRoutingFailure(modelRef);
     else noteRoutingSuccess(sessionId ?? undefined, modelRef);
@@ -381,27 +379,57 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
     turnTicket,
     requestId,
   };
-  // 整个 handleChat 已挂进 inFlightHandlers，优雅停机会等待此处轨迹与计费回调完成。
-  const tracePayload = turnTrace.snapshot();
-  if (tracePayload) await reportTrace(reportDeps, tracePayload);
   const billableUsage = outcome.usage.filter((entry) => entry.provider !== "faux");
+  let usageReportPromise: Promise<void> | null = null;
   if (billableUsage.length) {
-    try {
-      const ok = await reportUsage(reportDeps, {
-        user_id: userId,
-        resume_id: resumeId,
-        turn_id: turnId ?? undefined,
-        usage: billableUsage,
-        feature,
-        tool_calls: outcome.toolCalls,
-        tool_quality: outcome.toolQuality,
-        turn_timing: outcome.timing,
-        requested_ref: requestedRef ?? modelRef,
-      });
-      if (!ok) console.error(`[vitaflow-ai] req_id=${requestId ?? "-"} usage report rejected by FastAPI`);
-    } catch (err) {
+    const rawUsagePromise = reportUsageWithResult(reportDeps, {
+      user_id: userId,
+      resume_id: resumeId,
+      turn_id: turnId ?? undefined,
+      usage: billableUsage,
+      feature,
+      tool_calls: outcome.toolCalls,
+      tool_quality: outcome.toolQuality,
+      turn_timing: outcome.timing,
+      requested_ref: requestedRef ?? modelRef,
+    }).catch((err) => {
       console.error(`[vitaflow-ai] req_id=${requestId ?? "-"} usage report failed:`, err);
+      return { ok: false, entries: [] };
+    });
+    // 正文 result 已先发出，仅成功回合最多等 2.5s 取回真实扣点推送 billing 事件；超时或断连立即关流，后台继续重试入账。
+    if (!outcome.failed && !clientAborted && !res.writableEnded) {
+      let timer: NodeJS.Timeout | undefined;
+      let onAbort: (() => void) | undefined;
+      const settled = await Promise.race([
+        rawUsagePromise,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 2500);
+          onAbort = () => resolve(null);
+          controller.signal.addEventListener("abort", onAbort, { once: true });
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      if (onAbort) controller.signal.removeEventListener("abort", onAbort);
+      const billing = settled?.ok ? summarizeTurnBilling(billableUsage, settled.entries) : null;
+      if (billing && !controller.signal.aborted && !res.writableEnded) {
+        sendEvent(res, {
+          type: "billing",
+          data: {
+            ...(turnId !== null ? { turn_id: turnId } : {}),
+            ...billing,
+          },
+        });
+      }
     }
+    usageReportPromise = rawUsagePromise.then((settled) => {
+      if (!settled.ok) console.error(`[vitaflow-ai] req_id=${requestId ?? "-"} usage report rejected by FastAPI`);
+    });
+  }
+  stopHeartbeat();
+  if (!res.writableEnded) res.end();
+  // 整个 handleChat 已挂进 inFlightHandlers，优雅停机会等待此处轨迹与计费回调完成。
+  if (usageReportPromise) {
+    await usageReportPromise;
   } else if (outcome.failed && turnRuntime.kind !== "faux" && !clientAborted) {
     // 仅上报真实模型失败（含服务端停机中断）供后台统计；用户主动断连且无消耗不算模型失败。
     try {
@@ -423,6 +451,8 @@ async function handleChat(req: express.Request, res: express.Response): Promise<
       console.error(`[vitaflow-ai] req_id=${requestId ?? "-"} failure report failed:`, err);
     }
   }
+  const tracePayload = turnTrace.snapshot();
+  if (tracePayload) await reportTrace(reportDeps, tracePayload);
   } finally {
     stopHeartbeat();
     releaseByokLease();

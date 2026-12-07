@@ -23,11 +23,11 @@ RICH_TEXT_SETTINGS = frozenset({"user_agreement", "ai_records_hint"})
 
 DEFAULT_SETTINGS: dict[str, dict[str, str]] = {
     "signup_gift_points": {
-        "value": "0",
+        "value": "200",
         "description": "新注册用户默认赠送 Flow Points",
     },
     "ai_records_hint": {
-        "value": "1 元约等于 1000 Flow Points，具体扣点以后台规则为准。",
+        "value": "1 元约等于 100 Flow Points，具体扣点以后台规则为准。",
         "description": "AI记录页余额下方提示文案",
     },
     "feedback_notify_email": {

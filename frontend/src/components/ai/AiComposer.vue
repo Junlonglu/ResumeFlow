@@ -13,7 +13,7 @@ import {
 import { CHAT_SKILLS, type ChatSkill } from "@/components/ai/chatSkills"
 import { uploadAiChatImageApi } from "@/api/file"
 import type { AiChatAttachment, AiChatModelOption } from "@/api/ai"
-import { formatPlatformModelPrice, type ChatModelChoice } from "@/composables/useChatModels"
+import { estimateChatTurnPoints, formatPlatformModelPrice, type ChatModelChoice } from "@/composables/useChatModels"
 import { CHAT_ATTACHMENT_MAX, CHAT_ATTACHMENT_TOTAL_MAX_MB } from "@/types/chat"
 
 /**
@@ -44,6 +44,8 @@ const props = withDefaults(
     hasMessages?: boolean
     /** 正在编辑上一条消息准备重新生成：发送键换成确认图标。 */
     regenerate?: boolean
+    /** 当前会话上下文大致字符数（用于发送前估算单轮消耗点数区间）。 */
+    contextChars?: number
   }>(),
   {
     cancellable: false,
@@ -279,6 +281,24 @@ const platformModelOptions = computed<ChatModelChoice[]>(() =>
   })),
 )
 const modelOptions = computed<ChatModelChoice[]>(() => props.modelChoices ?? platformModelOptions.value)
+
+const turnEstimate = computed(() => {
+  const key = props.selectedModelId == null ? "" : String(props.selectedModelId)
+  const isByok = key.startsWith("u:")
+  if (isByok) return estimateChatTurnPoints(null, { isByok: true })
+  const models = props.chatModels || []
+  if (!models.length) return null
+  const matched =
+    (key.startsWith("p:")
+      ? models.find((item) => item.id === Number(key.slice(2)))
+      : /^\d+$/.test(key)
+        ? models.find((item) => item.id === Number(key))
+        : undefined) ?? models[0]
+  return estimateChatTurnPoints(matched, {
+    isByok: false,
+    contextChars: (props.contextChars || 0) + input.value.length,
+  })
+})
 </script>
 
 <template>
@@ -346,6 +366,11 @@ const modelOptions = computed<ChatModelChoice[]>(() => props.modelChoices ?? pla
         @change="(value) => emit('update:selectedModelId', value || null)"
       />
       <span v-else class="px-2 text-[13px] text-zinc-400">默认模型</span>
+      <span
+        v-if="turnEstimate"
+        class="hidden sm:inline-flex min-w-0 items-center truncate px-1 text-xs tabular-nums text-zinc-400"
+        :title="turnEstimate.tooltip"
+      >{{ turnEstimate.label }}</span>
 
       <!-- 右：字数提示 / 新对话 / 清空 / 停止或发送 -->
       <div class="ml-auto flex shrink-0 items-center gap-0.5">
