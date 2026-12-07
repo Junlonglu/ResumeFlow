@@ -739,7 +739,7 @@ async function commitRename(resumeId: number, sessionId: number) {
             @click="openSession(item.id, session.id)"
             @dblclick.stop="startRename(item.id, session.id, session.title)"
           >
-            <Pin v-if="session.is_pinned" class="absolute left-3 top-1/2 h-3 w-3 -translate-y-1/2 text-amber-500" />
+            <Pin v-if="session.is_pinned" class="absolute left-3 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-500" />
             <span class="min-w-0 flex-1">
               <input
                 v-if="editingSessionId === session.id"
@@ -780,13 +780,13 @@ async function commitRename(resumeId: number, sessionId: number) {
                 </button>
                 <button
                   type="button"
-                  class="hit-area flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-amber-50 hover:text-amber-600"
-                  :class="session.is_pinned ? 'text-amber-500' : ''"
+                  class="hit-area flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-zinc-200/70 hover:text-zinc-800"
+                  :class="session.is_pinned ? 'text-zinc-700' : ''"
                   :aria-label="session.is_pinned ? '取消置顶' : '置顶对话'"
                   :disabled="pinningId === session.id"
                   @click.stop="togglePin(item.id, session)"
                 >
-                  <Pin class="h-3 w-3" :class="session.is_pinned ? 'fill-amber-400' : ''" />
+                  <Pin class="h-3 w-3" :class="session.is_pinned ? 'fill-current' : ''" />
                 </button>
                 <button
                   type="button"
@@ -873,7 +873,7 @@ async function commitRename(resumeId: number, sessionId: number) {
             class="mb-1 flex w-full items-start gap-1.5 rounded-lg px-3 py-1.5 text-left transition-colors hover:bg-zinc-200/50"
             @click="openSearchSession(item)"
           >
-            <Pin v-if="item.is_pinned" class="mt-0.5 h-3 w-3 shrink-0 text-amber-500" />
+            <Pin v-if="item.is_pinned" class="mt-0.5 h-3 w-3 shrink-0 text-zinc-500" />
             <MessageSquare v-else class="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-600" />
             <span class="min-w-0 flex-1">
               <span class="block truncate text-[13px] font-medium leading-4 text-zinc-800">{{ item.title || "无标题对话" }}</span>

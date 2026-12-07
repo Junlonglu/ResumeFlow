@@ -324,7 +324,7 @@ async function exportCsv() {
           <td class="px-4 py-3 whitespace-nowrap">
             <div class="flex items-center gap-1.5">
               <span class="tabular-nums text-zinc-800">{{ formatNumber(item.points_used) }} 点</span>
-              <span v-if="isByok(item)" class="rounded bg-emerald-50 px-1.5 py-0.5 text-xs font-medium text-emerald-700">自带模型</span>
+              <span v-if="isByok(item)" class="rounded-md bg-zinc-100 px-1.5 py-0.5 text-xs font-medium text-zinc-600">自带模型</span>
               <span
                 v-if="item.billing_status && (hasAbnormalBilling(item) || item.billing_status === 'refunded')"
                 class="rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset"

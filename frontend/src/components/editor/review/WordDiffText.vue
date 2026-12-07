@@ -19,7 +19,7 @@ const segments = computed(() => {
 <template>
   <div data-review-diff class="whitespace-pre-wrap break-words text-[13px] leading-relaxed">
     <template v-for="(seg, index) in segments" :key="index">
-      <span v-if="seg.type === 'removed'" class="rounded-sm bg-red-50 text-red-500 line-through decoration-red-400/80">{{ seg.text }}</span>
+      <span v-if="seg.type === 'removed'" class="rounded-sm bg-red-50 text-red-600 line-through decoration-red-400/70">{{ seg.text }}</span>
       <span v-else-if="seg.type === 'added'" class="rounded-sm bg-emerald-50 font-medium text-emerald-700">{{ seg.text }}</span>
       <span v-else class="text-zinc-700">{{ seg.text }}</span>
     </template>

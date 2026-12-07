@@ -201,10 +201,9 @@ function feedbackStatusText(value: FeedbackItem["status"]) {
 }
 
 function feedbackStatusClass(value: FeedbackItem["status"]) {
-  if (value === "resolved") return "bg-emerald-50 text-emerald-700 ring-emerald-600/20"
-  if (value === "closed") return "bg-zinc-100 text-zinc-600 ring-zinc-500/20"
-  if (value === "processing") return "bg-blue-50 text-blue-700 ring-blue-600/20"
-  return "bg-amber-50 text-amber-700 ring-amber-600/20"
+  if (value === "resolved" || value === "closed") return "bg-zinc-100 text-zinc-600"
+  if (value === "processing") return "bg-blue-50 text-blue-700"
+  return "bg-amber-50 text-amber-700"
 }
 
 function openFeedbackDialog(item: FeedbackItem, type: "preview" | "reply") {
@@ -437,9 +436,9 @@ const navItems = [
                     <div class="flex flex-col">
                       <div class="flex flex-wrap items-center gap-2">
                         <span class="truncate text-sm font-semibold text-zinc-900">{{ item.category || '意见反馈' }}</span>
-                        <span class="rounded-full px-2 py-1 text-xs ring-1 ring-inset" :class="feedbackStatusClass(item.status)">{{ feedbackStatusText(item.status) }}</span>
-                        <span v-if="item.admin_reply" class="rounded-full bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700">已回复</span>
-                        <span v-if="isUnreadReply(item)" class="rounded-full bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700 ring-1 ring-inset ring-blue-200">新回复</span>
+                        <span class="rounded-md px-2 py-0.5 text-xs font-medium" :class="feedbackStatusClass(item.status)">{{ feedbackStatusText(item.status) }}</span>
+                        <span v-if="item.admin_reply" class="rounded-md bg-zinc-100 px-2 py-0.5 text-xs font-medium text-zinc-600">已回复</span>
+                        <span v-if="isUnreadReply(item)" class="rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-600">新回复</span>
                       </div>
                       <p class="mt-2 line-clamp-2 text-xs leading-5 text-zinc-600">
                         {{ toSummary(item.content, 120) || "（含图片附件）" }}
@@ -450,7 +449,7 @@ const navItems = [
                           <button class="h-8 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-wb-hover active:scale-95 whitespace-nowrap shrink-0" @click="openFeedbackDialog(item, 'preview')">预览</button>
                           <button
                             class="h-8 rounded-lg border px-3 text-xs font-medium transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
-                            :class="item.admin_reply ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100' : 'border-zinc-200 bg-zinc-50 text-zinc-400'"
+                            :class="item.admin_reply ? 'border-zinc-200 bg-white text-zinc-700 hover:bg-wb-hover hover:text-zinc-900' : 'border-zinc-200 bg-zinc-50 text-zinc-400'"
                             :disabled="!item.admin_reply"
                             @click="openFeedbackDialog(item, 'reply')"
                           >
@@ -489,10 +488,10 @@ const navItems = [
       <template v-if="selectedFeedback">
         <div v-if="feedbackDialog === 'preview'" class="prose prose-sm max-w-none prose-zinc text-zinc-700 [&_img]:my-2 [&_img]:max-w-full [&_img]:rounded-xl" v-html="sanitizeFeedbackHtml(selectedFeedback.content)"></div>
         <div v-else>
-          <div v-if="selectedFeedback.admin_reply" class="rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-950 ring-1 ring-emerald-600/10">
+          <div v-if="selectedFeedback.admin_reply" class="rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3 text-sm text-zinc-800">
             <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-semibold text-emerald-700">管理员回复</span>
-              <span v-if="selectedFeedback.reply_time" class="text-xs text-emerald-700/70">{{ formatDate(selectedFeedback.reply_time) }}</span>
+              <span class="text-xs font-semibold text-zinc-700">管理员回复</span>
+              <span v-if="selectedFeedback.reply_time" class="text-xs text-zinc-400">{{ formatDate(selectedFeedback.reply_time) }}</span>
             </div>
             <p class="whitespace-pre-wrap leading-relaxed">{{ selectedFeedback.admin_reply }}</p>
           </div>

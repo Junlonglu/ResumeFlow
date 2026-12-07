@@ -92,7 +92,7 @@ function displayFieldLabel(field: { key: string; label: string }) {
             <div class="text-[12px] text-zinc-500 truncate mt-0.5">{{ presetItemSubtitle(preset, item) }}</div>
           </div>
           <div class="touch-always-visible flex items-center gap-1 transition-opacity shrink-0" :class="activeItemId === item.id ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none sm:group-hover:opacity-100 sm:group-hover:pointer-events-auto'" @click.stop>
-            <Button size="icon" variant="ghost" class="h-7 w-7 text-zinc-400 hover:text-blue-600 hover:bg-blue-50" title="存入信息库" aria-label="存入信息库" @click="emit('saveToLibrary', item)">
+            <Button size="icon" variant="ghost" class="h-7 w-7 text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100" title="存入信息库" aria-label="存入信息库" @click="emit('saveToLibrary', item)">
               <BookmarkPlus class="h-3.5 w-3.5" />
             </Button>
             <Button size="icon" variant="ghost" class="h-7 w-7 text-zinc-400 hover:text-zinc-700" :disabled="i === 0" aria-label="上移" @click="moveItem(Number(i), -1)">

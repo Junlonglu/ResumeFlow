@@ -279,12 +279,12 @@ watch(
               <p class="mt-1.5 text-xs leading-5 text-zinc-500">8–64 位，字母或数字开头（太短容易被猜中）</p>
             </div>
 
-            <div v-if="config?.token && config.enabled" class="space-y-3 rounded-2xl border border-blue-100 bg-blue-50/40 p-4">
+            <div v-if="config?.token && config.enabled" class="space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4">
               <div class="flex items-center justify-between gap-3">
                 <span class="text-xs font-medium" :class="config.active ? 'text-emerald-700' : 'text-amber-700'">{{ statusText }}</span>
                 <button type="button" class="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-zinc-900" :disabled="saving" @click="resetConfirmOpen = true"><RefreshCw class="h-3.5 w-3.5" />重置链接</button>
               </div>
-              <div class="flex items-center gap-2 rounded-lg border border-blue-100 bg-white px-3 py-2.5">
+              <div class="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2.5">
                 <input :value="shareLink" readonly class="min-w-0 flex-1 bg-transparent text-xs text-zinc-600 outline-none" />
                 <button type="button" class="shrink-0 text-zinc-500 hover:text-zinc-900" title="仅复制链接" aria-label="复制分享链接" @click="copyLink">
                   <Check v-if="copiedLink" class="h-4 w-4 text-emerald-600" />

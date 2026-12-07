@@ -127,10 +127,9 @@ function statusText(status: string) {
 }
 
 function statusClass(status: string) {
-  if (status === "success") return "bg-emerald-50 text-emerald-700 ring-emerald-200"
-  if (status === "failed") return "bg-red-50 text-red-700 ring-red-200"
-  if (status === "running") return "bg-blue-50 text-blue-700 ring-blue-200"
-  return "bg-zinc-100 text-zinc-600 ring-zinc-200"
+  if (status === "failed") return "bg-red-50 text-red-600"
+  if (status === "running") return "bg-blue-50 text-blue-600"
+  return "bg-zinc-100 text-zinc-600"
 }
 
 let summarySeq = 0
@@ -282,8 +281,8 @@ onMounted(() => refresh())
               </div>
               <div class="ai-records-hint mt-3 text-sm text-zinc-700 break-words whitespace-pre-wrap" v-html="sanitizeRichHtml(summary?.hint) || '1 元约等于 100 Flow Points，具体扣点以后台规则为准。'"></div>
             </div>
-            <span class="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white text-blue-600 border border-zinc-100 ring-1 ring-blue-600/10 hover:scale-[1.02] transition duration-100 group">
-              <FlowPointIcon class="relative h-7 w-7 text-blue-600 transform group-hover:rotate-3 transition-transform duration-100" />
+            <span class="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-zinc-50 text-zinc-700 border border-zinc-200/70 transition duration-100">
+              <FlowPointIcon class="relative h-7 w-7 text-zinc-700" />
             </span>
           </div>
 
@@ -388,18 +387,18 @@ onMounted(() => refresh())
                   <td class="px-5 py-4 whitespace-nowrap">
                     <div class="flex items-center gap-1.5">
                       <p class="font-medium text-zinc-900">{{ item.task_label }}</p>
-                      <span v-if="isByokRecord(item)" class="rounded bg-emerald-50 px-1.5 py-0.5 text-xs font-medium text-emerald-700">自带模型</span>
+                      <span v-if="isByokRecord(item)" class="rounded-md bg-zinc-100 px-1.5 py-0.5 text-xs font-medium text-zinc-600">自带模型</span>
                     </div>
                     <p v-if="modelCaption(item)" class="mt-1 text-xs font-normal text-zinc-400">{{ modelCaption(item) }}</p>
                   </td>
                   <td class="px-5 py-4 text-zinc-500">{{ resumeDisplayName(item) }}</td>
                   <td class="px-5 py-4 whitespace-nowrap">
-                    <span class="whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold" :class="isByokRecord(item) ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'">
+                    <span class="whitespace-nowrap text-xs font-medium tabular-nums" :class="isByokRecord(item) ? 'text-zinc-500' : 'text-zinc-800'">
                       {{ item.points_used }} 点
                     </span>
                   </td>
                   <td class="px-5 py-4 tabular-nums text-zinc-500">{{ formatTokens(item.tokens_used) }}</td>
-                  <td class="px-5 py-4 whitespace-nowrap"><span class="whitespace-nowrap rounded-full px-2 py-1 text-xs ring-1 ring-inset" :class="statusClass(item.status)">{{ statusText(item.status) }}</span></td>
+                  <td class="px-5 py-4 whitespace-nowrap"><span class="whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium" :class="statusClass(item.status)">{{ statusText(item.status) }}</span></td>
                   <td class="px-5 py-4 text-zinc-500 whitespace-nowrap">{{ formatDate(item.create_time) }}</td>
                   <td class="max-w-64 truncate px-5 py-4 text-xs text-red-600" :title="item.error_message">{{ item.error_message || '—' }}</td>
                 </tr>
@@ -435,7 +434,7 @@ onMounted(() => refresh())
                     <p class="font-medium text-zinc-900">{{ featureLabels[item.feature_type] || item.feature_type }}</p>
                     <p v-if="modelCaption(item)" class="mt-1 text-xs font-normal text-zinc-400">{{ modelCaption(item) }}</p>
                   </td>
-                  <td class="px-5 py-4 whitespace-nowrap"><span class="font-semibold tabular-nums" :class="item.points_delta >= 0 ? 'text-emerald-700' : 'text-red-600'">{{ item.points_delta > 0 ? '+' : '' }}{{ item.points_delta }}</span></td>
+                  <td class="px-5 py-4 whitespace-nowrap"><span class="font-semibold tabular-nums" :class="item.points_delta > 0 ? 'text-emerald-600' : 'text-zinc-900'">{{ item.points_delta > 0 ? '+' : '' }}{{ item.points_delta }}</span></td>
                   <td class="px-5 py-4 tabular-nums text-zinc-500">{{ item.balance_after }}</td>
                   <td class="px-5 py-4 tabular-nums text-zinc-500">{{ formatTokens(item.tokens_used) }}</td>
                   <td class="px-5 py-4 text-zinc-500">{{ item.description }}</td>

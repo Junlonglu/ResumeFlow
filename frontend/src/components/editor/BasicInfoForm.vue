@@ -571,7 +571,7 @@ function addPresetField(preset: (typeof basicInfoPresets)[number]) {
 .sortable-ghost {
   opacity: 0.4;
   border-style: dashed;
-  background: #eef2ff;
+  background: var(--wb-n-100);
 }
 .sortable-chosen {
   cursor: grabbing;

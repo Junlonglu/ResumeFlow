@@ -236,13 +236,13 @@ function addModule(presetType?: string) {
   >
     <div v-for="(element, idx) in orderedSections" :key="element" class="flex items-center gap-3 px-3 py-3 rounded-xl bg-white border border-zinc-100">
       <button class="flex-1 min-w-0 flex items-center text-left" @click="$emit('select', element); showSortModal = false">
-        <div class="text-[14px] font-medium transition-colors" :class="visible(element) ? (current === element ? 'text-blue-600' : 'text-zinc-900 hover:text-blue-600') : 'text-zinc-400 line-through'">
+        <div class="text-[14px] transition-colors" :class="visible(element) ? (current === element ? 'font-semibold text-zinc-900' : 'font-medium text-zinc-700 hover:text-zinc-950') : 'font-medium text-zinc-400 line-through'">
           {{ data.layout?.section_titles?.[element] || element }}
         </div>
       </button>
       
       <div class="flex items-center gap-1.5">
-        <button v-if="!builtIn.includes(element)" @click="triggerDelete(element)" class="flex h-8 w-8 items-center justify-center rounded-lg transition-colors text-red-300 hover:text-red-600 hover:bg-red-50" aria-label="删除模块">
+        <button v-if="!builtIn.includes(element)" @click="triggerDelete(element)" class="flex h-8 w-8 items-center justify-center rounded-lg transition-colors text-zinc-400 hover:text-red-600 hover:bg-red-50" aria-label="删除模块">
           <Trash2 class="w-4 h-4" />
         </button>
         

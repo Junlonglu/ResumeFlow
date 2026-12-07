@@ -369,8 +369,8 @@ watch(
           <p class="text-[13px] font-medium text-zinc-900">恢复后的变化</p>
           <p class="text-xs text-zinc-500">
             <span v-if="changeCounts.added" class="text-emerald-600">新增 {{ changeCounts.added }}</span>
-            <span v-if="changeCounts.modified" class="ml-2 text-amber-600">修改 {{ changeCounts.modified }}</span>
-            <span v-if="changeCounts.removed" class="ml-2 text-rose-600">删除 {{ changeCounts.removed }}</span>
+            <span v-if="changeCounts.modified" class="ml-2 text-zinc-600">修改 {{ changeCounts.modified }}</span>
+            <span v-if="changeCounts.removed" class="ml-2 text-red-600">删除 {{ changeCounts.removed }}</span>
             <span v-if="!changeCounts.total">与当前内容一致</span>
           </p>
         </div>
@@ -380,8 +380,8 @@ watch(
             <div class="flex items-baseline gap-2">
               <span class="font-medium text-zinc-700">{{ section.title }}</span>
               <span v-if="sectionCounts(section).added" class="text-emerald-600">+{{ sectionCounts(section).added }}</span>
-              <span v-if="sectionCounts(section).modified" class="text-amber-600">~{{ sectionCounts(section).modified }}</span>
-              <span v-if="sectionCounts(section).removed" class="text-rose-600">-{{ sectionCounts(section).removed }}</span>
+              <span v-if="sectionCounts(section).modified" class="text-zinc-600">~{{ sectionCounts(section).modified }}</span>
+              <span v-if="sectionCounts(section).removed" class="text-red-600">-{{ sectionCounts(section).removed }}</span>
             </div>
             <p class="mt-0.5 truncate text-xs text-zinc-500">{{ sectionPreview(section) }}</p>
           </li>

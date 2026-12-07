@@ -218,7 +218,7 @@ export function aiTaskResumeText(item: Pick<AdminAiTask, "resume_id" | "resume_t
 }
 
 export function statusClass(value: string): string {
-  if (["active", "success"].includes(value)) return "bg-emerald-50 text-emerald-700 ring-emerald-600/20"
+  if (["active", "success"].includes(value)) return "bg-zinc-100 text-zinc-600 ring-zinc-200"
   if (["disabled", "failed"].includes(value)) return "bg-red-50 text-red-700 ring-red-600/20"
   return "bg-amber-50 text-amber-700 ring-amber-600/20"
 }

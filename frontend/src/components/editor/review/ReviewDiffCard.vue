@@ -32,9 +32,9 @@ const editorKey = ref(0)
 
 const kindText = { added: "新增", modified: "修改", removed: "删除" } as const
 const kindClass = {
-  added: "bg-emerald-50 text-emerald-600",
-  modified: "bg-amber-50 text-amber-600",
-  removed: "bg-red-50 text-red-500",
+  added: "bg-zinc-100 text-zinc-600",
+  modified: "bg-zinc-100 text-zinc-600",
+  removed: "bg-red-50 text-red-600",
 } as const
 
 const overridden = computed(() => props.override !== undefined)
@@ -51,13 +51,13 @@ function restore() {
 
 <template>
   <article
-    class="rounded-xl bg-white ring-1 ring-zinc-200/70 transition-colors"
-    :class="[props.selected ? 'ring-blue-300/80' : 'hover:ring-zinc-300', props.disabled ? 'pointer-events-none opacity-60' : '']"
+    class="rounded-xl bg-white ring-1 transition-colors"
+    :class="[props.selected ? 'ring-zinc-300' : 'ring-zinc-200/70 hover:ring-zinc-300', props.disabled ? 'pointer-events-none opacity-60' : '']"
   >
     <div class="flex items-center gap-2 px-3 py-2">
       <input
         type="checkbox"
-        class="h-3.5 w-3.5 shrink-0 accent-blue-600"
+        class="h-3.5 w-3.5 shrink-0 accent-zinc-900"
         :checked="props.selected"
         :disabled="props.disabled"
         :aria-label="`应用「${props.item.title}」的改动`"
@@ -66,12 +66,12 @@ function restore() {
       <button type="button" class="min-w-0 flex-1 break-words text-left text-[13px] font-medium text-zinc-800" @click="emit('toggle')">
         {{ props.item.title }}
       </button>
-      <span v-if="overridden" class="shrink-0 rounded bg-blue-50 px-1.5 py-0.5 text-xs font-medium text-blue-600">已微调</span>
-      <span class="shrink-0 rounded px-1.5 py-0.5 text-xs font-medium" :class="kindClass[props.item.kind]">{{ kindText[props.item.kind] }}</span>
+      <span v-if="overridden" class="shrink-0 rounded-md bg-zinc-100 px-1.5 py-0.5 text-xs font-medium text-zinc-700">已微调</span>
+      <span class="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium" :class="kindClass[props.item.kind]">{{ kindText[props.item.kind] }}</span>
       <ReviewModeSwitch v-if="editable" v-model="mode" :label="`「${props.item.title}」的呈现方式`" />
     </div>
 
-    <div class="grid gap-2 px-3 pb-3 @3xl:grid-cols-2">
+    <div class="grid gap-2 px-3 pb-3 transition-opacity @3xl:grid-cols-2" :class="props.selected ? '' : 'opacity-65'">
       <section class="min-w-0 rounded-lg bg-zinc-50 px-2.5 py-2">
         <div class="mb-1 flex items-center gap-1.5">
           <p class="text-xs font-medium text-zinc-400">修改前</p>
@@ -81,9 +81,12 @@ function restore() {
         <p v-else class="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-zinc-500">{{ props.item.before }}</p>
       </section>
 
-      <section class="min-w-0 rounded-lg px-2.5 py-2" :class="props.item.kind === 'removed' ? 'bg-zinc-50' : 'bg-emerald-50'">
+      <section
+        class="min-w-0 rounded-lg px-2.5 py-2"
+        :class="props.item.kind === 'removed' ? 'bg-zinc-50' : 'border border-zinc-200/70 bg-white'"
+      >
         <div class="mb-1 flex items-center gap-1.5">
-          <p class="text-xs font-medium" :class="props.item.kind === 'removed' ? 'text-zinc-400' : 'text-emerald-600'">修改后</p>
+          <p class="text-xs font-medium" :class="props.item.kind === 'removed' ? 'text-zinc-400' : 'text-zinc-600'">修改后</p>
           <button
             v-if="overridden"
             type="button"

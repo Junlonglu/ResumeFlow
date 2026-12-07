@@ -977,12 +977,12 @@ async function sendInitialPrompt() {
               <!-- 先不看也能回去：顶部留一条回审阅台的入口 -->
               <button
                 v-if="pendingReviewMessage"
-                class="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-left transition-colors hover:bg-amber-100"
+                class="flex shrink-0 items-center gap-2 border-b border-zinc-200 bg-zinc-50 px-3 py-2 text-left transition-colors hover:bg-zinc-100"
                 @click="goToReviewMode"
               >
                 <Sparkles class="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                <span class="min-w-0 truncate text-[12px] text-amber-700">还有 {{ pendingReviewChangeCount }} 项 AI 修改待确认</span>
-                <span class="ml-auto shrink-0 text-[12px] font-medium text-amber-700">查看</span>
+                <span class="min-w-0 truncate text-[12px] text-zinc-700">还有 {{ pendingReviewChangeCount }} 项 AI 修改待确认</span>
+                <span class="ml-auto shrink-0 text-[12px] font-medium text-zinc-900">查看</span>
               </button>
               <ModuleSidebar
                 class="w-full shrink-0 relative z-raised"
@@ -1124,10 +1124,10 @@ async function sendInitialPrompt() {
 
       <Transition name="apply-success">
         <div v-if="applySuccess" class="pointer-events-none absolute inset-0 z-overlay flex items-center justify-center overflow-hidden">
-          <div class="apply-success-ring absolute h-72 w-72 rounded-full border border-blue-400/40"></div>
-          <div class="apply-success-ring apply-success-ring--delay absolute h-72 w-72 rounded-full border border-blue-400/30"></div>
+          <div class="apply-success-ring absolute h-72 w-72 rounded-full border border-emerald-400/40"></div>
+          <div class="apply-success-ring apply-success-ring--delay absolute h-72 w-72 rounded-full border border-emerald-400/30"></div>
           <div class="relative flex items-center gap-3 rounded-lg border border-zinc-200 bg-white px-4 py-3 shadow-wb-popup">
-            <span class="flex h-10 w-10 items-center justify-center rounded-full bg-blue-600 text-wb-on-solid"><CheckCircle2 class="h-5 w-5" /></span>
+            <span class="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-600 text-wb-on-solid"><CheckCircle2 class="h-5 w-5" /></span>
             <div><div class="text-sm font-semibold text-zinc-950">修改已写入简历</div><div class="mt-0.5 text-xs text-zinc-500">预览已同步更新</div></div>
           </div>
         </div>

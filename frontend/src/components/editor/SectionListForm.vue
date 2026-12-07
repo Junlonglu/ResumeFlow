@@ -107,7 +107,7 @@ const activeItem = computed(() => props.items.find(i => i.id === activeItemId.va
         <!-- Summary Card -->
         <div 
           class="rounded-2xl border bg-white p-4 cursor-pointer transition-colors flex items-center justify-between group"
-          :class="activeItemId === item.id ? 'border-emerald-500 ring-1 ring-emerald-500/20' : 'border-zinc-200/80 hover:border-zinc-300 '"
+          :class="activeItemId === item.id ? 'border-zinc-900 ring-1 ring-zinc-900/10' : 'border-zinc-200/80 hover:border-zinc-300 '"
           @click="toggleItem(item.id)"
         >
           <div class="min-w-0 pr-4">
@@ -116,7 +116,7 @@ const activeItem = computed(() => props.items.find(i => i.id === activeItemId.va
           </div>
           
           <div class="touch-always-visible flex items-center gap-1 transition-opacity shrink-0" :class="activeItemId === item.id ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none sm:group-hover:opacity-100 sm:group-hover:pointer-events-auto'" @click.stop>
-            <Button size="icon" variant="ghost" class="h-7 w-7 text-zinc-400 hover:text-blue-600 hover:bg-blue-50" title="存入信息库" aria-label="存入信息库" @click="emit('saveToLibrary', item)">
+            <Button size="icon" variant="ghost" class="h-7 w-7 text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100" title="存入信息库" aria-label="存入信息库" @click="emit('saveToLibrary', item)">
               <BookmarkPlus class="h-3.5 w-3.5" />
             </Button>
             <Button size="icon" variant="ghost" class="h-7 w-7 text-zinc-400 hover:text-zinc-700" :disabled="index === 0" aria-label="上移" @click="moveItem(index, -1)">
@@ -155,7 +155,7 @@ const activeItem = computed(() => props.items.find(i => i.id === activeItemId.va
         </div>
       </div>
 
-      <Button size="sm" variant="outline" class="w-full mt-1 border-dashed border-zinc-300 text-zinc-500 hover:text-emerald-600 hover:border-emerald-300 hover:bg-emerald-50 bg-transparent h-10 transition-colors" @click="addItem">
+      <Button size="sm" variant="outline" class="w-full mt-1 border-dashed border-zinc-300 text-zinc-500 hover:text-zinc-900 hover:border-zinc-900 hover:bg-wb-hover bg-transparent h-10 transition-colors" @click="addItem">
         <Plus class="h-4 w-4 mr-1.5" />添加新条目
       </Button>
     </div>

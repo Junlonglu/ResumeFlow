@@ -29,7 +29,6 @@ type HelpTopic = {
   title: string
   description: string
   icon: any
-  accent: string
   steps: string[]
 }
 
@@ -94,7 +93,6 @@ const topics: HelpTopic[] = [
     title: "快速开始",
     description: "适合第一次使用 ResumeFlow 的用户，从模板、导入或对话开始你的第一份简历。",
     icon: Sparkles,
-    accent: "bg-zinc-950 text-white",
     steps: [
       "在工作区首页可以直接输入经历开始创建，或选择已有简历发起 /诊断、/JD匹配、/翻译 等任务。",
       "进入「模板中心」选择与你岗位匹配的模板，支持空白新建、岗位起手式，或上传 PDF、Word、文本、图片、JSON 导入。",
@@ -107,7 +105,6 @@ const topics: HelpTopic[] = [
     title: "Flow Agent 对话",
     description: "编辑页左侧的 Flow Agent 是 AI 协同入口，支持自然语言改简历与 5 大快捷指令。",
     icon: Bot,
-    accent: "bg-violet-50 text-violet-700 ring-1 ring-violet-100",
     steps: [
       "在输入框键入 / 可唤出 5 个真实快捷指令：/诊断（逐项体检打分）、/JD匹配（对照岗位 JD 拆解证据与缺口）、/优化改写（轻修表达或分层重构经历）、/翻译（中英互译）、/开场白（生成投递打招呼话术）。",
       "使用 /JD匹配 时，若经历缺口较大，Agent 会先弹出补充信息框逐条询问，避免凭空编造经历。",
@@ -120,7 +117,6 @@ const topics: HelpTopic[] = [
     title: "审阅台与版本历史",
     description: "AI 的每一处改写都不会静默覆盖你的简历，所有关键节点均可安全回退。",
     icon: History,
-    accent: "bg-blue-50 text-blue-700 ring-1 ring-blue-100",
     steps: [
       "AI 生成修改提案后，右侧预览顶部会提示「正在预览 AI 建议（尚未写入简历）」，点击「审阅」可进入逐条对比的审阅台。",
       "在审阅台你可以按条勾选或取消每处改动，也可以直接在预览结果上微调文案，确认后只应用你选中的部分。",
@@ -133,7 +129,6 @@ const topics: HelpTopic[] = [
     title: "信息库与头像库",
     description: "把经历拆成原子事实沉淀在信息库中，不同岗位简历按需组合复用。",
     icon: Database,
-    accent: "bg-teal-50 text-teal-700 ring-1 ring-teal-100",
     steps: [
       "进入左侧「信息库」，可点击「从简历提取」把现有简历拆分为可复用的工作、项目、技能与奖项卡片，也可以手动新增。",
       "可勾选多条卡片一次批量导入到任意目标简历（单次最多 20 条），并选择留在信息库继续挑选或立即前往编辑。",
@@ -146,7 +141,6 @@ const topics: HelpTopic[] = [
     title: "自带模型（BYOK）与技能",
     description: "接入你自己的 OpenAI 兼容模型实现简历对话 0 点数消耗，并用自定义技能定制 AI 风格。",
     icon: KeyRound,
-    accent: "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-100",
     steps: [
       "进入「模型与技能」，点击「添加模型」，选择预设服务商（如 DeepSeek、Moonshot、火山方舟等）或填写自定义 Base URL 与 API Key。",
       "点击「获取模型列表」可自动带出模型名、上下文长度与识图能力，再点「测试连接」验证连通性。",
@@ -159,7 +153,6 @@ const topics: HelpTopic[] = [
     title: "模板与样式微调",
     description: "12 套专业模板实时切换，字号、行高、页边距与模块间距精细可控。",
     icon: Palette,
-    accent: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-100",
     steps: [
       "在编辑页顶栏点击「模板」可即时切换 12 套版式，切换支持撤销回退。",
       "点击「样式」抽屉可调整主题色、4 种预设字体、字号（px）、行高（1.0–2.5 倍）和页边距（mm）。",
@@ -172,7 +165,6 @@ const topics: HelpTopic[] = [
     title: "导出与公开分享",
     description: "导出与预览一致的高清 PDF、可迁移的 JSON，或可控有效期的公开只读链接。",
     icon: Download,
-    accent: "bg-amber-50 text-amber-700 ring-1 ring-amber-100",
     steps: [
       "PDF 适合正式投递和打印；JSON 是完整结构化快照，用于本地备份或迁移，重新导入不消耗点数。",
       "点击「分享」可开启公开只读链接，支持自定义短链后缀、设置有效期，以及一键开启「敏感信息脱敏」（隐藏姓名、电话、邮箱、头像等）。",
@@ -185,7 +177,6 @@ const topics: HelpTopic[] = [
     title: "Flow Points 计费",
     description: "了解平台模型计费规则、兑换码充值与零点数 BYOK 方案。",
     icon: FlowPointIcon,
-    accent: "bg-cyan-50 text-cyan-700 ring-1 ring-cyan-100",
     steps: [
       "进入「Flow Points」页面可查看当前余额、累计获得/消耗、各功能扣点规则以及平台对话模型单价对照表。",
       "平台模型对话按所选模型的单次基础费与输入/输出 Tokens 费率综合计费，在编辑器选择模型时即可看到对应费率。",
@@ -198,7 +189,6 @@ const topics: HelpTopic[] = [
     title: "账号、登录与安全",
     description: "邮箱密码登录、验证码排查、资料维护与站内问题反馈。",
     icon: LockKeyhole,
-    accent: "bg-rose-50 text-rose-700 ring-1 ring-rose-100",
     steps: [
       "日常登录使用「邮箱 + 密码」；邮箱验证码仅在「注册新账号」和「找回 / 重置密码」时发送。",
       "登录态失效时系统会自动跳转回登录页，重新登录后可自动回到你刚才正在访问的页面。",
@@ -370,7 +360,7 @@ const activeTopic = computed(() => {
                   <h2 class="mt-1.5 text-2xl font-semibold tracking-tight text-zinc-950">{{ activeTopic.title }}</h2>
                   <p class="mt-2 max-w-2xl text-sm leading-6 text-zinc-500">{{ activeTopic.description }}</p>
                 </div>
-                <span class="flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-xl mt-1 sm:mt-0" :class="activeTopic.accent">
+                <span class="flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-700 mt-1 sm:mt-0">
                   <component :is="activeTopic.icon" class="h-5 w-5" />
                 </span>
               </div>
@@ -409,7 +399,7 @@ const activeTopic = computed(() => {
               class="rounded-xl border border-zinc-200 bg-white p-5"
             >
               <div class="flex items-start gap-3">
-                <CheckCircle2 class="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                <CheckCircle2 class="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />
                 <div>
                   <h3 class="text-sm font-semibold text-zinc-950">{{ item.question }}</h3>
                   <p class="mt-2 text-sm leading-6 text-zinc-500">{{ item.answer }}</p>

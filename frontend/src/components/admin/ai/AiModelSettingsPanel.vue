@@ -231,7 +231,7 @@ function submit() {
                   </button>
                   <span v-if="row.missing" class="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-700">目录中已不存在</span>
                   <span v-else-if="row.kind === 'group'" class="shrink-0 rounded border border-zinc-200/50 bg-zinc-100/80 px-1.5 py-0.5 text-xs font-medium text-zinc-600">路由组 {{ row.memberCount }} 个</span>
-                  <span v-if="row.multimodal" class="shrink-0 rounded border border-purple-200/60 bg-purple-50 px-1.5 py-0.5 text-xs font-medium text-purple-700">多模态</span>
+                  <span v-if="row.multimodal" class="shrink-0 rounded border border-zinc-200/50 bg-zinc-100/80 px-1.5 py-0.5 text-xs font-medium text-zinc-600">多模态</span>
                   <span v-if="formatContextWindow(row.contextWindow)" class="shrink-0 text-xs tabular-nums text-zinc-400">{{ formatContextWindow(row.contextWindow) }} 上下文</span>
                 </div>
               </td>
@@ -260,7 +260,7 @@ function submit() {
               </td>
               <td class="px-2 py-2.5">
                 <div class="flex justify-center">
-                  <button type="button" role="radio" :aria-checked="row.isDefault" :aria-label="`把 ${row.name} 设为默认`" class="flex h-4 w-4 items-center justify-center rounded border transition-colors" :class="row.isDefault ? 'border-emerald-600 bg-emerald-600 text-wb-on-solid' : 'border-zinc-300 bg-white hover:border-zinc-400'" :disabled="saving" @click="chooseDefault(row)">
+                  <button type="button" role="radio" :aria-checked="row.isDefault" :aria-label="`把 ${row.name} 设为默认`" class="flex h-4 w-4 items-center justify-center rounded border transition-colors" :class="row.isDefault ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 bg-white hover:border-zinc-400'" :disabled="saving" @click="chooseDefault(row)">
                     <Check v-if="row.isDefault" class="h-3 w-3 stroke-[3]" />
                   </button>
                 </div>

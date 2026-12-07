@@ -449,7 +449,7 @@ watch(
                 </div>
               </div>
               <div v-if="message.role === 'user' && !message.streaming" class="touch-always-visible mt-1.5 flex justify-end pr-2 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
-                <button type="button" class="hit-area inline-flex items-center gap-1.5 text-xs md:text-[12px] font-medium text-zinc-400 hover:text-blue-600 active:scale-95 transition-colors disabled:opacity-40" :disabled="loading" @click="startRegenerate(message)">
+                <button type="button" class="hit-area inline-flex items-center gap-1.5 text-xs md:text-[12px] font-medium text-zinc-400 hover:text-zinc-900 active:scale-95 transition-colors disabled:opacity-40" :disabled="loading" @click="startRegenerate(message)">
                   <RotateCcw class="h-3 w-3 shrink-0" stroke-width="1.75" />
                   <span class="whitespace-nowrap">重新生成</span>
                 </button>
@@ -642,8 +642,8 @@ watch(
   color: #fafafa;
 }
 .chat-markdown :deep(pre code) { background: transparent; padding: 0; color: inherit; }
-.chat-markdown :deep(a) { color: #3b82f6; text-decoration: none; font-weight: 500; transition: color 0.2s; }
-.chat-markdown :deep(a:hover) { color: #059669; }
+.chat-markdown :deep(a) { color: #2563eb; text-decoration: none; font-weight: 500; transition: color 0.15s; }
+.chat-markdown :deep(a:hover) { color: #1d4ed8; text-decoration: underline; text-underline-offset: 3px; }
 
 .chat-markdown :deep(table) {
   width: 100%;
