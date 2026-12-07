@@ -101,6 +101,12 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     { rating: ChatFeedbackRating | null; reason: ChatFeedbackReason | null }
   >()
 
+  function clearFeedbackState() {
+    feedbackSeqById.clear()
+    feedbackQueueById.clear()
+    confirmedFeedbackById.clear()
+  }
+
   function isInsufficientPointsError(err: unknown): boolean {
     if (err instanceof ApiError && err.status === 402) return true
     const msg = err instanceof Error ? err.message : ""
@@ -246,6 +252,7 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
   async function load() {
     const seq = ++loadSeq
     const targetResumeId = options.resumeId.value
+    clearFeedbackState()
     error.value = ""
     try {
       if (!chatStore.isLoaded(targetResumeId)) await chatStore.fetchSessions(targetResumeId)
@@ -483,6 +490,8 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     if (!Number.isFinite(numericId) || typeof message.id === "string") return Promise.resolve()
     const targetResumeId = options.resumeId.value
     if (!targetResumeId) return Promise.resolve()
+    const targetSessionId = activeSessionId.value
+    const targetLoadSeq = loadSeq
 
     if (!confirmedFeedbackById.has(numericId)) {
       confirmedFeedbackById.set(numericId, {
@@ -497,30 +506,37 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     message.feedback_rating = rating
     message.feedback_reason = nextReason
 
+    const isSameContext = () =>
+      options.resumeId.value === targetResumeId &&
+      activeSessionId.value === targetSessionId &&
+      loadSeq === targetLoadSeq
+
     const prev = feedbackQueueById.get(numericId) ?? Promise.resolve()
     const run = prev.then(async () => {
-      if (options.resumeId.value !== targetResumeId) return
+      if (!isSameContext()) return
       try {
         const updated = await submitResumeChatFeedbackApi(targetResumeId, numericId, {
           rating,
           reason: nextReason,
         })
-        if (options.resumeId.value !== targetResumeId) return
+        if (!isSameContext()) return
         const serverState = {
           rating: updated?.feedback_rating ?? null,
           reason: updated?.feedback_reason ?? null,
         }
         confirmedFeedbackById.set(numericId, serverState)
         if (feedbackSeqById.get(numericId) === seq) {
-          message.feedback_rating = serverState.rating
-          message.feedback_reason = serverState.reason
+          const liveTarget = messages.value.find((item) => item.id === numericId) ?? message
+          liveTarget.feedback_rating = serverState.rating
+          liveTarget.feedback_reason = serverState.reason
         }
       } catch (err: unknown) {
-        if (options.resumeId.value !== targetResumeId) return
+        if (!isSameContext()) return
         if (feedbackSeqById.get(numericId) === seq) {
           const confirmed = confirmedFeedbackById.get(numericId)
-          message.feedback_rating = confirmed?.rating ?? null
-          message.feedback_reason = confirmed?.reason ?? null
+          const liveTarget = messages.value.find((item) => item.id === numericId) ?? message
+          liveTarget.feedback_rating = confirmed?.rating ?? null
+          liveTarget.feedback_reason = confirmed?.reason ?? null
           showGlobalToast(errorMessage(err, "反馈提交失败，请稍后重试"), "error")
         }
       } finally {
@@ -537,6 +553,7 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
   async function clear() {
     // 清空时先断流：否则被清掉的那条气泡还会继续接收 delta。
     cancelTurn()
+    clearFeedbackState()
     loading.value = false
     error.value = ""
     const sessionId = activeSessionId.value
@@ -561,6 +578,7 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     error.value = ""
     try {
       await chatStore.createSession(options.resumeId.value)
+      clearFeedbackState()
       messages.value = []
       loaded.value = true
     } catch (err: unknown) {
@@ -580,9 +598,7 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     decisionLoadingId.value = null
     sessionSwitchLock.value = false
     jdOptimizeArmed.value = false
-    feedbackSeqById.clear()
-    feedbackQueueById.clear()
-    confirmedFeedbackById.clear()
+    clearFeedbackState()
   }
 
   return {

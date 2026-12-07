@@ -521,6 +521,86 @@ class ChatFeedbackAndTraceR0Test(unittest.TestCase):
         self.assertEqual(len(limited), 2)
         self.assertEqual(sum(limited_counts.values()), 2)
 
+    def test_feedback_survives_trace_side_channel_rollback(self):
+        """旁路轨迹追写触发异常并回滚会话时，不能令已物化响应重新查库崩溃。"""
+        def _boom(*args, **kwargs):
+            self.db.rollback()
+            return False
+
+        with patch("app.services.ai_chat_service.append_trace_feedback", side_effect=_boom):
+            out = submit_chat_feedback(self.db, self.user, self.resume, 1002, "up", None)
+        self.assertEqual(out.id, 1002)
+        self.assertEqual(out.feedback_rating, "up")
+
+    def test_export_traces_rejects_negative_limit_and_blank_skill(self):
+        from scripts.export_traces import main as export_main
+
+        with self.assertRaises(SystemExit):
+            export_main(["--limit", "-1"])
+        with self.assertRaises(SystemExit):
+            export_main(["--skill", "   "])
+
+    def test_export_traces_merges_auto_use_skill_and_splits_skill_source(self):
+        rows = [
+            # 1. 模型自主 use_skill 成功（tool_result.skill_id）
+            SimpleNamespace(
+                trace_id="auto_match",
+                outcome="ok",
+                prompt_versions={"skill": None},
+                events=[
+                    {"type": "tool_call", "call_id": "c1", "name": "use_skill", "args_digest": {"skill": "JD匹配"}},
+                    {"type": "tool_result", "call_id": "c1", "name": "use_skill", "ok": True, "skill_id": "match"},
+                    {"type": "turn_end", "task_success": None},
+                ],
+            ),
+            # 2. 模型猜错技能名导致 ok=False，既不计入技能分桶，兜底也不污染 task_success
+            SimpleNamespace(
+                trace_id="auto_failed",
+                outcome="ok",
+                prompt_versions={"skill": None},
+                events=[
+                    {"type": "tool_call", "call_id": "c3", "name": "use_skill", "args_digest": {"skill": "不存在"}},
+                    {"type": "tool_result", "call_id": "c3", "name": "use_skill", "ok": False, "reason_code": "skill_not_found"},
+                ],
+            ),
+            # 3. 斜杠 optimize 叠加自主 diagnose，以及重复调用 optimize（去重）
+            SimpleNamespace(
+                trace_id="combo",
+                outcome="ok",
+                prompt_versions={"skill": "optimize"},
+                events=[
+                    {"type": "tool_call", "call_id": "c4", "name": "use_skill", "args_digest": {"skill": "诊断"}},
+                    {"type": "tool_result", "call_id": "c4", "name": "use_skill", "ok": True, "skill_id": "diagnose"},
+                    {"type": "tool_call", "call_id": "c5", "name": "use_skill", "args_digest": {"skill": "优化改写"}},
+                    {"type": "tool_result", "call_id": "c5", "name": "use_skill", "ok": True, "skill_id": "optimize"},
+                    {"type": "turn_end", "task_success": None},
+                ],
+            ),
+        ]
+
+        _, skill_counts = filter_and_bucket_rows(rows, bucket="skill")
+        self.assertEqual(dict(skill_counts), {"match": 1, "diagnose": 1, "optimize": 1, "none": 1})
+
+        _, source_counts = filter_and_bucket_rows(rows, bucket="skill_source")
+        self.assertEqual(
+            dict(source_counts),
+            {"match:auto": 1, "diagnose:auto": 1, "optimize:slash": 1, "none": 1},
+        )
+
+        # 按来源过滤后再按来源分桶：只统计命中的 auto 项，不把同行的 optimize:slash 混入
+        auto_rows, auto_source_counts = filter_and_bucket_rows(rows, skill_source="auto", bucket="skill_source")
+        self.assertEqual([r.trace_id for r in auto_rows], ["auto_match", "combo"])
+        self.assertEqual(dict(auto_source_counts), {"match:auto": 1, "diagnose:auto": 1})
+
+        # 精确联合过滤：diagnose + auto 命中 combo，diagnose + slash 命中 0 条
+        diag_auto, _ = filter_and_bucket_rows(rows, skill="diagnose", skill_source="auto")
+        self.assertEqual([r.trace_id for r in diag_auto], ["combo"])
+        diag_slash, _ = filter_and_bucket_rows(rows, skill="diagnose", skill_source="slash")
+        self.assertEqual(diag_slash, [])
+        none_rows, ts_counts = filter_and_bucket_rows(rows, skill="none", bucket="task_success")
+        self.assertEqual([r.trace_id for r in none_rows], ["auto_failed"])
+        self.assertEqual(dict(ts_counts), {"unknown": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

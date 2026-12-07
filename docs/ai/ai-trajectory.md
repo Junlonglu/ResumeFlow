@@ -182,9 +182,9 @@ P0 落地之前，一次对话回合分散在三处（下面四条缺口里的 2
 
 前两项只改事件字段，不涉及 PII，也不依赖 L2 开关；第三项是导出脚本加过滤与分桶；第四项打通 `AiChatMessage`（`turn_id` / `trace_id` / `feedback_rating` / `feedback_reason`）与 `ai_agent_traces` 的 `feedback` 事件追加：
 
-a. `tool_result` 补 `reason_code` + `reason_path`（由 `ai-service/src/trace.ts` 的 `classifyToolFailure()` 从后端 `details.reason` 与本地短路分支归一，不含原文），见 §3.3。
+a. `tool_result` 补 `reason_code` + `reason_path`（由 `ai-service/src/trace.ts` 的 `classifyToolFailure()` 从后端 `details.reason` 与本地短路分支归一，不含原文），以及 `use_skill` 成功加载时的规范英文 `skill_id`（失败标 `skill_not_found`），见 §3.3。
 b. `turn_end` 补 `task_success` + `task_success_basis`（`computeTaskSuccess()`），见 §3.4。
-c. `backend/scripts/export_traces.py` 支持 `--skill`、`--task-success`、`--bucket skill|task_success|reason_code|feedback`，能一条命令导出指定技能的全部失败回合。
+c. `backend/scripts/export_traces.py` 支持 `--skill`、`--skill-source slash|auto|none`、`--task-success`、`--bucket skill|skill_source|task_success|reason_code|feedback`；有效技能口径同时纳入斜杠注入与模型自主 `use_skill` 成功加载的规范 `skill_id`（排除失败调用），并可用 `skill_source` 区分触发来源。
 d. 全链路 L1 `feedback` 事件（`append_trace_feedback()`）：`apply` / `reject`（`source=decision`）、重新生成（`source=regenerate`）、以及助手回复点赞/点踩与 4 个无 PII 枚举原因（`source=explicit`，`POST /api/ai/resume-chat/{resume_id}/messages/{message_id}/feedback`）统一追加到对应 `trace_id`（兜底 `turn_id`）轨迹行中；`record_agent_trace` 重试覆盖时保留已有 `feedback` 事件。
 
 ### P1（待产品与合规确认）

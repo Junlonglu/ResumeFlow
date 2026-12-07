@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.core import metrics
+from app.core.config import settings
 from app.core.database import engine, get_db
 from app.core.response import success
 from app.core.security import get_current_admin
@@ -54,6 +55,7 @@ async def observability_metrics(db: Session = Depends(get_db)):
         {
             "runtime": {
                 "db_pool": metrics.pool_snapshot(engine.pool),
+                "db_sql": metrics.sql_snapshot(settings.db_slow_query_ms),
                 "threads": metrics.thread_snapshot(),
                 "pdf": metrics.pdf_snapshot(),
                 "counters": metrics.counters_snapshot(),

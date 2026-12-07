@@ -715,14 +715,18 @@ def resolve_chat_change(
         raise
 
     db.refresh(message)
+    # 先物化返回 DTO，防止旁路 commit/rollback 导致 message 过期重查甚至反向打挂主接口。
+    result = _message_out(message)
     final_status = message.action_status or ""
+    trace_id = getattr(message, "trace_id", None)
+    turn_id = getattr(message, "turn_id", None)
     if final_status in (ACTION_APPLIED, ACTION_REJECTED):
         append_trace_feedback(
             db,
             user_id=user.id,
-            trace_id=getattr(message, "trace_id", None),
-            turn_id=getattr(message, "turn_id", None),
+            trace_id=trace_id,
+            turn_id=turn_id,
             source="decision",
             action=final_status,
         )
-    return _message_out(message), resume_data
+    return result, resume_data

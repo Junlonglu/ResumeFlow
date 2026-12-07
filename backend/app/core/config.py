@@ -52,11 +52,16 @@ class Settings(BaseSettings):
     db_pool_size: int = Field(default=contracts.DB_POOL_SIZE, ge=1)
     db_max_overflow: int = Field(default=contracts.DB_MAX_OVERFLOW, ge=0)
     db_pool_timeout: int = Field(default=contracts.DB_POOL_TIMEOUT_SECONDS, ge=1)
+    # 慢 SQL 告警阈值（毫秒）；0 表示关闭日志告警（仍保留内存耗时统计）。
+    # 日志复用 RotatingFileHandler 与 Docker json-file 轮转，无需额外定时清理。
+    db_slow_query_ms: int = Field(default=200, ge=0)
 
     redis_url: str = "redis://127.0.0.1:6379/0"
     redis_key_prefix: str = "vitaflow"
     redis_socket_timeout: int = Field(default=3, gt=0)
     announcement_cache_ttl_seconds: int = Field(default=600, gt=0)
+    # 管理后台看板短缓存（秒）；0 表示关闭，用于抵挡并发/频繁刷新触发的 ~30+ 条聚合查询。
+    admin_dashboard_cache_ttl_seconds: int = Field(default=30, ge=0)
 
     jwt_secret_key: str = DEFAULT_JWT_SECRET_KEY
     jwt_algorithm: str = "HS256"

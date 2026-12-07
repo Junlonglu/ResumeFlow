@@ -25,7 +25,13 @@ export function createUseSkillTool() {
               text: `没有这个技能。可用：${RESUME_SKILLS.map((item) => item.name).join("、")}。`,
             },
           ],
-          details: { ok: false },
+          details: {
+            ok: false,
+            category: "validation",
+            reason: "没有这个技能",
+            reason_code: "skill_not_found",
+            reason_path: "name",
+          },
         };
       }
       return {

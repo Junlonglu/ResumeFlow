@@ -72,7 +72,7 @@ vitaflow/
 │   │   ├── core/          # config / security / response / exceptions / database / contracts（跨层上限）/ startup_checks（启动自检）/ resume_schema（简历 JSON 契约）
 │   │   ├── templates/resume/  # 12 套 Jinja2 简历模板
 │   │   └── main.py
-│   ├── alembic/versions/  # 4 个迁移（head 0055_ai_chat_feedback_link）
+│   ├── alembic/versions/  # 5 个迁移（head 0056_slow_sql_indexes）
 │   └── tests/             # 按域分文件，`pytest -q` 跑全量（覆盖也含文档一致性，见 test_doc_consistency.py）
 ├── frontend/              # Vue 3（src/ 为源码，dist/ 为构建产物）
 │   └── src/{views,components,stores,api,router,types,utils}/

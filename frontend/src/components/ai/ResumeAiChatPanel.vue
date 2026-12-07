@@ -187,8 +187,11 @@ watch(
     if (regenerateSource.value && !list.some((item) => item.id === regenerateSource.value?.id)) {
       regenerateSource.value = null
     }
-    if (feedbackReasonOpenId.value !== null && !list.some((item) => item.id === feedbackReasonOpenId.value)) {
-      feedbackReasonOpenId.value = null
+    if (feedbackReasonOpenId.value !== null) {
+      const target = list.find((item) => item.id === feedbackReasonOpenId.value)
+      if (!target || target.feedback_rating !== "down") {
+        feedbackReasonOpenId.value = null
+      }
     }
   },
 )
@@ -437,7 +440,7 @@ watch(
                 <div
                   class="touch-always-visible flex flex-wrap items-center gap-1.5 transition-opacity"
                   :class="
-                    message.feedback_rating || feedbackReasonOpenId === message.id
+                    message.feedback_rating
                       ? 'opacity-100'
                       : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
                   "

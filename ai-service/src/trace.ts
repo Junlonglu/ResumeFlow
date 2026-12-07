@@ -13,6 +13,7 @@ export type ToolReasonCode =
   | "unsupported_section"
   | "invalid_proposal"
   | "id_not_found"
+  | "skill_not_found"
   | "type_mismatch"
   | "missing_session"
   | "timeout"
@@ -109,6 +110,8 @@ export interface ToolResultInput {
   reasonChars?: number;
   reasonCode?: ToolReasonCode | null;
   reasonPath?: string | null;
+  /** use_skill 成功加载时的规范英文技能 id（如 diagnose / match），不存中文展示名。 */
+  skillId?: string | null;
 }
 
 export interface TurnEndInput {
@@ -202,6 +205,7 @@ export function argsDigest(toolName: string, args: unknown): ArgsDigest {
 }
 
 const SAFE_PATH_RE = /^[a-zA-Z0-9_.\[\]-]+$/;
+const SAFE_SKILL_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const ALLOWED_REASON_CODES = new Set<ToolReasonCode>([
   "empty_proposal",
   "no_effective_change",
@@ -209,6 +213,7 @@ const ALLOWED_REASON_CODES = new Set<ToolReasonCode>([
   "unsupported_section",
   "invalid_proposal",
   "id_not_found",
+  "skill_not_found",
   "type_mismatch",
   "missing_session",
   "timeout",
@@ -223,6 +228,13 @@ export function sanitizeReasonPath(path: unknown): string | null {
   if (typeof path !== "string") return null;
   const trimmed = path.trim();
   if (!trimmed || trimmed.length > 200 || !SAFE_PATH_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function sanitizeSkillId(skillId: unknown): string | null {
+  if (typeof skillId !== "string") return null;
+  const trimmed = skillId.trim();
+  if (!trimmed || !SAFE_SKILL_ID_RE.test(trimmed)) return null;
   return trimmed;
 }
 
@@ -335,9 +347,12 @@ export function classifyToolFailure(input: {
   const explicitCode = typeof details.reason_code === "string" ? details.reason_code.trim() : "";
   const explicitPath = sanitizeReasonPath(details.reason_path);
   if (ALLOWED_REASON_CODES.has(explicitCode as ToolReasonCode)) {
+    const code = explicitCode as ToolReasonCode;
     return {
-      reasonCode: explicitCode as ToolReasonCode,
-      reasonPath: explicitPath,
+      reasonCode: code,
+      reasonPath:
+        explicitPath ??
+        (input.toolName === "update_resume" ? inferUpdateResumePath(input.args, rawReason, code) : null),
       reasonChars,
     };
   }
@@ -397,7 +412,7 @@ export function classifyToolFailure(input: {
 /** 回合级客观任务状态：不把“没报错”当成功，待用户确认与纯咨询回合保持 null。 */
 export function computeTaskSuccess(input: {
   outcome: "ok" | "failed";
-  toolResults: Array<{ ok?: boolean }>;
+  toolResults: Array<{ name?: string; ok?: boolean }>;
   hasProposal: boolean;
 }): { taskSuccess: boolean | null; taskSuccessBasis: TaskSuccessBasis } {
   if (input.outcome === "failed") {
@@ -411,7 +426,16 @@ export function computeTaskSuccess(input: {
   if (failed === total) {
     return { taskSuccess: false, taskSuccessBasis: "all_tools_failed" };
   }
-  if (failed > 0 && !input.hasProposal) {
+  // 仅当存在未在后续同类工具调用中自愈恢复的失败、且回合未产出待确认提案时，才记为 tool_failed。
+  const hasUnrecoveredFailure = input.toolResults.some((item, idx) => {
+    if (item.ok !== false) return false;
+    const later = input.toolResults.slice(idx + 1);
+    if (item.name) {
+      return !later.some((next) => next.name === item.name && next.ok === true);
+    }
+    return !later.some((next) => next.ok === true);
+  });
+  if (hasUnrecoveredFailure && !input.hasProposal) {
     return { taskSuccess: false, taskSuccessBasis: "tool_failed" };
   }
   if (input.hasProposal) {
@@ -469,8 +493,9 @@ export function createTurnTrace(meta: TraceMeta, startedAt = Date.now()): TurnTr
     toolCall({ callId, name, args }) {
       push("tool_call", { call_id: callId, name, args_digest: argsDigest(name, args), args_ref: null });
     },
-    toolResult({ callId, name, ok, category, durationMs, reasonChars, reasonCode, reasonPath }) {
+    toolResult({ callId, name, ok, category, durationMs, reasonChars, reasonCode, reasonPath, skillId }) {
       const safePath = sanitizeReasonPath(reasonPath);
+      const safeSkillId = ok ? sanitizeSkillId(skillId) : null;
       push("tool_result", {
         call_id: callId,
         name,
@@ -479,6 +504,7 @@ export function createTurnTrace(meta: TraceMeta, startedAt = Date.now()): TurnTr
         reason_chars: reasonChars ?? 0,
         ...(!ok || reasonCode ? { reason_code: reasonCode ?? "unknown" } : {}),
         ...(safePath ? { reason_path: safePath } : {}),
+        ...(safeSkillId ? { skill_id: safeSkillId } : {}),
         ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
       });
     },

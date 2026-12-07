@@ -4,6 +4,7 @@ import { flushPromises, mount } from "@vue/test-utils"
 
 import {
   decideResumeChatChangeApi,
+  getResumeChatMessagesApi,
   sendResumeChatMessageStreamApi,
   submitResumeChatFeedbackApi,
 } from "@/api/ai"
@@ -288,5 +289,34 @@ describe("submitFeedback · 按消息串行排队防并发覆盖", () => {
     await flushPromises()
     expect(msg.feedback_rating).toBe("down")
     expect(msg.feedback_reason).toBeNull()
+  })
+
+  it("同简历内切换/重载会话后，旧会话滞后返回的反馈响应不会覆写新状态", async () => {
+    let resolvePending!: (value: { id: number; feedback_rating: "up"; feedback_reason: null }) => void
+    vi.mocked(submitResumeChatFeedbackApi).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolvePending = resolve
+      }),
+    )
+    vi.mocked(getResumeChatMessagesApi).mockResolvedValueOnce(
+      [{ id: 21, role: "assistant", content: "重载后消息", feedback_rating: null, feedback_reason: null }] as unknown as Awaited<
+        ReturnType<typeof getResumeChatMessagesApi>
+      >,
+    )
+
+    const { stream } = mountStream(createOptions())
+    stream.messages.value = [{ id: 21, role: "assistant", content: "旧会话回复", streaming: false }]
+    const oldMsg = stream.messages.value[0]
+
+    const pending = stream.submitFeedback(oldMsg, "up", null)
+    // 让微任务排队的请求真正发出后再触发 load() 切换/刷新会话
+    await flushPromises()
+    expect(submitResumeChatFeedbackApi).toHaveBeenCalledTimes(1)
+
+    await stream.load()
+    resolvePending({ id: 21, feedback_rating: "up", feedback_reason: null })
+    await pending
+    await flushPromises()
+    expect(stream.messages.value[0]?.feedback_rating).toBeNull()
   })
 })

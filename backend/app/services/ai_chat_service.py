@@ -946,6 +946,7 @@ async def _regenerate_turn(
     db.add(session)
     db.commit()
     db.refresh(user_message)
+    user_message_id = user_message.id
     if replaced_assistant is not None:
         append_trace_feedback(
             db,
@@ -956,7 +957,7 @@ async def _regenerate_turn(
             action="regenerated",
         )
 
-    yield {"type": "start", "data": {"user_message_id": user_message.id}}
+    yield {"type": "start", "data": {"user_message_id": user_message_id}}
     async for event in _stream_ai_service_reply(
         db,
         user,
@@ -1000,6 +1001,10 @@ def submit_chat_feedback(
     db.add(message)
     db.commit()
     db.refresh(message)
+    # 先物化返回对象并提取轨迹关联键，避免旁路 commit/rollback 令 message 过期触发额外查库或异常传播。
+    result = _message_out(message)
+    trace_id = getattr(message, "trace_id", None)
+    turn_id = getattr(message, "turn_id", None)
 
     if normalized_rating == "up":
         action = "thumbs_up"
@@ -1011,13 +1016,13 @@ def submit_chat_feedback(
     append_trace_feedback(
         db,
         user_id=user.id,
-        trace_id=getattr(message, "trace_id", None),
-        turn_id=getattr(message, "turn_id", None),
+        trace_id=trace_id,
+        turn_id=turn_id,
         source="explicit",
         action=action,
         reason=normalized_reason,
     )
-    return _message_out(message)
+    return result
 
 
 

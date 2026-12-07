@@ -387,6 +387,13 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
             isError: event.isError,
             args: callArgs,
           });
+      const loadedSkillId =
+        event.toolName === "use_skill" && outcome.ok
+          ? (() => {
+              const details = (event.result as { details?: Record<string, unknown> } | null)?.details;
+              return typeof details?.skill === "string" ? details.skill : undefined;
+            })()
+          : undefined;
       trace?.toolResult({
         callId: event.toolCallId,
         name: event.toolName,
@@ -395,6 +402,7 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
         durationMs: settled.duration_ms,
         reasonChars: diagnosis ? diagnosis.reasonChars : 0,
         ...(diagnosis ? { reasonCode: diagnosis.reasonCode, reasonPath: diagnosis.reasonPath } : {}),
+        ...(loadedSkillId ? { skillId: loadedSkillId } : {}),
       });
     }
     if (event.type === "agent_settled") {

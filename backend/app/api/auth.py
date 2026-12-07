@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -60,7 +60,8 @@ def send_verification_code(
     if client_ip and hit_throttle("email_code_ip", client_ip, 20, 3600):
         raise AppException("验证码发送过于频繁，请稍后再试", 429)
     email = normalize_email(payload.email)
-    if db.scalar(select(User.id).where(func.lower(User.email) == email)):
+    # 依赖写入入口统一 normalize_email（小写落库）及 MySQL *_ci 校对规则，直接等值查以命中 email 唯一索引。
+    if db.scalar(select(User.id).where(User.email == email)):
         raise AppException("该邮箱已注册", 409)
 
     verification_code_service.issue_registration_code(email, send_registration_code)
@@ -77,7 +78,7 @@ def send_password_reset_verification_code(
     if client_ip and hit_throttle("email_code_ip", client_ip, 20, 3600):
         raise AppException("验证码发送过于频繁，请稍后再试", 429)
     email = normalize_email(payload.email)
-    user = db.scalar(select(User).where(func.lower(User.email) == email))
+    user = db.scalar(select(User).where(User.email == email))
     if not user:
         raise AppException("该邮箱尚未注册", 400)
     if user.status != "active":
@@ -95,7 +96,7 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     try:
         if db.scalar(select(User).where(User.username == payload.username)):
             raise AppException("用户名已存在", 409)
-        if db.scalar(select(User).where(func.lower(User.email) == email)):
+        if db.scalar(select(User).where(User.email == email)):
             raise AppException("邮箱已存在", 409)
 
         verification_code_service.verify_registration_code(email, payload.verification_code)
@@ -146,7 +147,7 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
             429,
         )
 
-    user = db.scalar(select(User).where(func.lower(User.email) == email))
+    user = db.scalar(select(User).where(User.email == email))
     if not user or not verify_password(payload.password, user.password_hash):
         record_failure("login", throttle_id, settings.auth_login_lock_seconds)
         record_failure("login_ip", client_ip, settings.auth_login_lock_seconds)
@@ -175,7 +176,7 @@ def reset_password(payload: ResetPasswordRequest, request: Request, db: Session 
     email = normalize_email(payload.email)
     lock_token = verification_code_service.acquire_password_reset_lock(email)
     try:
-        user = db.scalar(select(User).where(func.lower(User.email) == email))
+        user = db.scalar(select(User).where(User.email == email))
         if not user:
             if client_ip:
                 record_failure("reset_pwd_ip", client_ip, 900)

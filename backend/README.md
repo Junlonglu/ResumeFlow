@@ -70,7 +70,7 @@ LOG_FILE_MAX_BYTES=10485760
 LOG_FILE_BACKUP_COUNT=5
 ```
 
-常用日志级别为 `DEBUG`、`INFO`、`WARNING`、`ERROR`、`CRITICAL`。如果需要落盘，将 `LOG_FILE` 设置为相对后端目录或绝对路径，例如 `LOG_FILE=logs/backend.log`；日志文件会按 `LOG_FILE_MAX_BYTES` 和 `LOG_FILE_BACKUP_COUNT` 自动轮转。
+常用日志级别为 `DEBUG`、`INFO`、`WARNING`、`ERROR`、`CRITICAL`。如果需要落盘，将 `LOG_FILE` 设置为相对后端目录或绝对路径，例如 `LOG_FILE=logs/backend.log`；日志文件会按 `LOG_FILE_MAX_BYTES` 和 `LOG_FILE_BACKUP_COUNT` 自动轮转。慢 SQL 观测由 `DB_SLOW_QUERY_MS`（默认 `200` 毫秒，`0` 关闭）控制，命中时通过同一套轮转日志输出 SQL 骨架（不含参数值），并在 `/api/admin/observability/metrics` 的 `runtime.db_sql` 中保留最近 50 条内存摘要。
 
 如果服务器不能使用 Playwright 自动安装浏览器，也可以安装系统 Chromium，并配置：
 

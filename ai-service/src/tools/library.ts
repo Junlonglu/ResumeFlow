@@ -157,14 +157,20 @@ export function createLibraryTools(deps: LibraryToolsDeps): ToolDefinition[] {
       const parsed = jsonOrText(rawText, resp.headers.get("content-type"));
       const data = (parsed as { data?: Record<string, unknown> } | null)?.data ?? null;
       if (!resp.ok || !data || data.ok !== true) {
+        const hasBackendReason = typeof data?.reason === "string" && data.reason.trim().length > 0;
         const reason =
-          (typeof data?.reason === "string" && data.reason) ||
+          (hasBackendReason && String(data?.reason)) ||
           (typeof data?.message === "string" && data.message) ||
           `校验失败（状态码 ${resp.status}）`;
         const category = envelopeCategory(data);
         return {
           content: [{ type: "text", text: `这些信息没通过校验：${reason}。${categoryGuidance(category)}` }],
-          details: { ok: false, reason, category },
+          details: {
+            ok: false,
+            reason,
+            category,
+            ...(!resp.ok && !hasBackendReason ? { reason_code: "http_error" } : {}),
+          },
         };
       }
       const pending = Array.isArray(data.pending_info_fragments) ? data.pending_info_fragments : [];

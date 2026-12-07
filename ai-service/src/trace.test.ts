@@ -7,6 +7,7 @@ import {
   createTurnTrace,
   reportTrace,
   sanitizeReasonPath,
+  sanitizeSkillId,
   versionTag,
   type TraceMeta,
 } from "./trace.js";
@@ -229,6 +230,30 @@ test("computeTaskSuccess does not mark tool-failed turns as ok", () => {
     computeTaskSuccess({ outcome: "failed", toolResults: [], hasProposal: false }),
     { taskSuccess: false, taskSuccessBasis: "turn_error" },
   );
+  // 同类工具首次失败、后续重试成功应视为自愈，不误标为 tool_failed
+  assert.deepEqual(
+    computeTaskSuccess({
+      outcome: "ok",
+      toolResults: [
+        { name: "search_library", ok: false },
+        { name: "search_library", ok: true },
+      ],
+      hasProposal: false,
+    }),
+    { taskSuccess: null, taskSuccessBasis: "unknown" },
+  );
+  // 失败的工具未被同类调用恢复（转而调用了其他工具），仍记为 tool_failed
+  assert.deepEqual(
+    computeTaskSuccess({
+      outcome: "ok",
+      toolResults: [
+        { name: "update_resume", ok: false },
+        { name: "ask_user", ok: true },
+      ],
+      hasProposal: false,
+    }),
+    { taskSuccess: false, taskSuccessBasis: "tool_failed" },
+  );
 });
 
 test("toolResult persists reason_code and reason_path on failure", () => {
@@ -261,6 +286,53 @@ test("toolResult persists reason_code and reason_path on failure", () => {
   const endEvent = payload.events[3] as Record<string, unknown>;
   assert.equal(endEvent.task_success, false);
   assert.equal(endEvent.task_success_basis, "all_tools_failed");
+});
+
+test("toolResult persists canonical skill_id only for successful use_skill and classifies missing skill", () => {
+  const trace = createTurnTrace(meta);
+  trace.toolCall({ callId: "s1", name: "use_skill", args: { name: "诊断" } });
+  trace.toolResult({ callId: "s1", name: "use_skill", ok: true, skillId: "diagnose", durationMs: 3 });
+  trace.toolCall({ callId: "s2", name: "use_skill", args: { name: "不存在" } });
+  trace.toolResult({
+    callId: "s2",
+    name: "use_skill",
+    ok: false,
+    category: "validation",
+    reasonChars: 6,
+    reasonCode: "skill_not_found",
+    reasonPath: "name",
+    skillId: "should_ignore",
+    durationMs: 2,
+  });
+  trace.end({ outcome: "ok", replyChars: 10, steps: { tool_calls: 0, skills: 2, thinking_chars: 0 } });
+  const payload = trace.snapshot();
+  assert.ok(payload);
+
+  const okSkill = payload.events[2] as Record<string, unknown>;
+  assert.equal(okSkill.skill_id, "diagnose");
+  const badSkill = payload.events[4] as Record<string, unknown>;
+  assert.equal(badSkill.skill_id, undefined);
+  assert.equal(badSkill.reason_code, "skill_not_found");
+  assert.equal(badSkill.reason_path, "name");
+
+  assert.equal(sanitizeSkillId("diagnose"), "diagnose");
+  assert.equal(sanitizeSkillId("诊断"), null);
+
+  const diagnosed = classifyToolFailure({
+    toolName: "use_skill",
+    isError: false,
+    result: {
+      details: {
+        ok: false,
+        category: "validation",
+        reason: "没有这个技能",
+        reason_code: "skill_not_found",
+        reason_path: "name",
+      },
+    },
+  });
+  assert.equal(diagnosed.reasonCode, "skill_not_found");
+  assert.equal(diagnosed.reasonPath, "name");
 });
 
 test("a failed turn keeps the error message but truncates it", () => {

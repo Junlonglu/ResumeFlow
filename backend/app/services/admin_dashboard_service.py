@@ -11,10 +11,9 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session
 
-from app.api.admin.common import WINDOW_DAYS
 from app.models.ai_config import AiModelConfig, FlowPointRedeemCode, FlowPointRedeemRecord, FlowPointTransaction
 from app.models.ai_task import AiTask
 from app.models.export_record import ExportRecord
@@ -23,6 +22,9 @@ from app.models.user import User
 from app.services.ai.token_usage import normalize_token_usage
 from app.services.flow_points_service import point_amount, point_number
 from app.services.reconciliation_service import turn_success
+
+# 后台列表与看板共用的时间窗口。放在 service 层避免与 app.api.admin 循环导入。
+WINDOW_DAYS = {"today": 1, "7d": 7, "30d": 30, "90d": 90}
 
 _POINTS_PER_USD = Decimal("21600")
 _FAILURE_REASON_SCAN = 60
@@ -198,21 +200,22 @@ def _day_key(raw: object) -> str:
 def _active_user_ids(db: Session, start: datetime, end: datetime | None = None) -> set[int]:
     """窗口 [start, end) 内有过任一动作的去重用户（简历新建/编辑、AI 调用、导出、分享）。"""
     ids: set[int] = set()
+    # 拆成单列范围查询而非 OR：让 MySQL 分别命中 ix_resumes_create_time 与 ix_resumes_update_time，避免全表扫描。
     if end is not None:
-        resume_cond = or_(
-            and_(Resume.create_time >= start, Resume.create_time < end),
-            and_(Resume.update_time >= start, Resume.update_time < end),
-        )
+        resume_created_cond = and_(Resume.create_time >= start, Resume.create_time < end)
+        resume_updated_cond = and_(Resume.update_time >= start, Resume.update_time < end)
         ai_cond = and_(AiTask.create_time >= start, AiTask.create_time < end)
         export_cond = and_(ExportRecord.create_time >= start, ExportRecord.create_time < end)
         share_cond = and_(Resume.share_created_time >= start, Resume.share_created_time < end)
     else:
-        resume_cond = or_(Resume.create_time >= start, Resume.update_time >= start)
+        resume_created_cond = Resume.create_time >= start
+        resume_updated_cond = Resume.update_time >= start
         ai_cond = AiTask.create_time >= start
         export_cond = ExportRecord.create_time >= start
         share_cond = Resume.share_created_time >= start
 
-    ids.update(uid for uid in db.scalars(select(Resume.user_id).distinct().where(resume_cond)).all() if uid)
+    ids.update(uid for uid in db.scalars(select(Resume.user_id).distinct().where(resume_created_cond)).all() if uid)
+    ids.update(uid for uid in db.scalars(select(Resume.user_id).distinct().where(resume_updated_cond)).all() if uid)
     ids.update(uid for uid in db.scalars(select(AiTask.user_id).distinct().where(ai_cond)).all() if uid)
     ids.update(uid for uid in db.scalars(select(ExportRecord.user_id).distinct().where(export_cond)).all() if uid)
     ids.update(uid for uid in db.scalars(select(Resume.user_id).distinct().where(share_cond)).all() if uid)
@@ -237,7 +240,7 @@ def _redeem_revenue(db: Session, start: datetime | None = None, end: datetime | 
         query = query.where(FlowPointRedeemRecord.create_time >= start)
     if end is not None:
         query = query.where(FlowPointRedeemRecord.create_time < end)
-    return point_amount(db.scalar(query) or 0)
+    return point_number(point_amount(db.scalar(query) or 0))
 
 
 def _points_consumed(db: Session, start: datetime | None = None) -> float:
@@ -246,7 +249,7 @@ def _points_consumed(db: Session, start: datetime | None = None) -> float:
     )
     if start is not None:
         query = query.where(FlowPointTransaction.create_time >= start)
-    return point_amount(abs(db.scalar(query) or 0))
+    return point_number(point_amount(abs(db.scalar(query) or 0)))
 
 
 def _funnel(db: Session, start: datetime) -> dict[str, Any]:
@@ -588,12 +591,15 @@ def build_dashboard_payload(db: Session, window: str = "7d") -> dict[str, Any]:
         hourly_user_ids[hour].add(int(user_id))
         hourly_actions[hour] += 1
 
-    for user_id, create_time, update_time in db.execute(
-        select(Resume.user_id, Resume.create_time, Resume.update_time).where(
-            or_(Resume.create_time >= hourly_start, Resume.update_time >= hourly_start)
-        )
+    # 拆成 create_time / update_time 两次范围扫描，分别走索引，避免 OR 退化为全表扫描。
+    for user_id, create_time in db.execute(
+        select(Resume.user_id, Resume.create_time).where(Resume.create_time >= hourly_start)
     ).all():
         add_hourly_activity(user_id, create_time)
+
+    for user_id, create_time, update_time in db.execute(
+        select(Resume.user_id, Resume.create_time, Resume.update_time).where(Resume.update_time >= hourly_start)
+    ).all():
         if update_time != create_time:
             add_hourly_activity(user_id, update_time)
 

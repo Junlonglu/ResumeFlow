@@ -21,6 +21,8 @@ from __future__ import annotations
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime
+import re
 from threading import Lock
 from typing import Any
 
@@ -28,6 +30,9 @@ from sqlalchemy.pool import QueuePool
 
 # 保留最近多少次采样：够算 p95，又不至于把指标本身变成内存问题。
 SAMPLE_WINDOW = 512
+# 内存中保留最近多少条慢 SQL 摘要（定长环形队列，不落盘、永不膨胀）。
+SLOW_QUERY_WINDOW = 50
+SLOW_QUERY_SQL_MAX_CHARS = 500
 
 
 def _percentile(sorted_values: list[float], ratio: float) -> float:
@@ -75,8 +80,55 @@ class LatencyTrack:
 
 # 连接池 checkout 等待：池满时请求堆在这里，也是「页面偶发变慢」最常见的原因。
 pool_wait = LatencyTrack("db_pool_wait")
+# SQL 执行耗时：不含连接池等待，直接对应数据库单次语句执行时间。
+sql_exec = LatencyTrack("db_sql_exec")
 # PDF 渲染等锁：同一份简历并发导出会串行，排队长度比耗时更值得看。
 pdf_wait = LatencyTrack("pdf_render_wait")
+
+_slow_queries: deque[dict[str, Any]] = deque(maxlen=SLOW_QUERY_WINDOW)
+_slow_query_count = 0
+_slow_queries_lock = Lock()
+
+
+def compact_sql(statement: str, *, max_chars: int = SLOW_QUERY_SQL_MAX_CHARS) -> str:
+    """将 SQL 压成单行并截断，仅记录语句骨架，不拼接任何绑定参数值。"""
+    normalized = re.sub(r"\s+", " ", str(statement or "")).strip()
+    if max_chars <= 0:
+        return ""
+    if len(normalized) <= max_chars:
+        return normalized
+    if max_chars <= 3:
+        return normalized[:max_chars]
+    return normalized[: max_chars - 3] + "..."
+
+
+def record_slow_query(duration_seconds: float, statement: str, *, request_id: str = "-") -> str:
+    """登记一次慢 SQL 采样到内存环形队列，并返回规整后的 SQL 摘要供日志复用。"""
+    global _slow_query_count
+    snippet = compact_sql(statement)
+    entry = {
+        "recorded_at": datetime.now().isoformat(timespec="seconds"),
+        "duration_ms": round(duration_seconds * 1000, 2),
+        "request_id": request_id or "-",
+        "sql": snippet,
+    }
+    with _slow_queries_lock:
+        _slow_query_count += 1
+        _slow_queries.append(entry)
+    return snippet
+
+
+def sql_snapshot(threshold_ms: int) -> dict[str, Any]:
+    """SQL 执行耗时分布 + 最近慢 SQL 摘要（按最新倒序）。"""
+    with _slow_queries_lock:
+        slow_count = _slow_query_count
+        recent = list(reversed(_slow_queries))
+    return {
+        "threshold_ms": int(threshold_ms),
+        "exec": sql_exec.snapshot(),
+        "slow_count": slow_count,
+        "recent_slow": recent,
+    }
 
 _pdf_state = {"active": 0, "waiting": 0}
 _pdf_lock = Lock()

@@ -10,6 +10,7 @@ from app.core.exceptions import AppException
 from app.core.sql_utils import escape_like, parse_positive_int64
 from app.models.ai_task import AiTask
 from app.models.ai_config import AiModelConfig
+from app.services.admin_dashboard_service import WINDOW_DAYS
 
 _SAFE_CATALOG_KEY_RE = re.compile(r"^[A-Za-z0-9._:@-]{1,120}$")
 
@@ -30,10 +31,6 @@ def safe_catalog_segment(value: str, label: str = "参数") -> str:
 
 
 OTHER_MODEL_FILTER_VALUE = "__other__"
-
-# 后台列表与看板共用的时间窗口。看板概览的环比、漏斗、失败归因都跟着它走，
-# 避免「有的卡是累计值、有的卡是近 7 天」这种口径混乱。
-WINDOW_DAYS = {"today": 1, "7d": 7, "30d": 30, "90d": 90}
 
 
 def window_start(window: str | None) -> datetime | None:

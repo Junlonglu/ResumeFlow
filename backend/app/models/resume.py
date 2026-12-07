@@ -18,6 +18,8 @@ class Resume(Base):
         # 简历库的默认查询是「我的 + 按时间排序 + 分页」，单列索引只能命中过滤，
         # 排序仍要回表排序；组合索引让「过滤 + 排序」一次走完（RF-061）。
         Index("ix_resumes_user_created", "user_id", "create_time"),
+        Index("ix_resumes_user_updated", "user_id", "update_time"),
+        Index("ix_resumes_create_time", "create_time"),
         Index("ix_resumes_update_time", "update_time"),
         Index("ix_resumes_share_created_time", "share_created_time"),
     )
@@ -72,7 +74,11 @@ class ResumeVersion(Base):
 
 class UploadedFile(Base):
     __tablename__ = "uploaded_files"
-    __table_args__ = (Index("ix_uploaded_files_user_type_create", "user_id", "file_type", "create_time"),)
+    __table_args__ = (
+        Index("ix_uploaded_files_user_type_create", "user_id", "file_type", "create_time"),
+        # 孤儿对象清扫按 object_name IN (...) 批量查重；500 长度在 utf8mb4 下取 191 前缀索引。
+        Index("ix_uploaded_files_object_name", "object_name", mysql_length=191),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(BigInteger, index=True)

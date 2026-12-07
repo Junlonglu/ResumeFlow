@@ -54,8 +54,6 @@ def users(
     sort_order: Literal["asc", "desc"] = Query("desc"),
     db: Session = Depends(get_db),
 ):
-    resume_count = select(Resume.user_id, func.count(Resume.id).label("resume_count")).group_by(Resume.user_id).subquery()
-    query = select(User, func.coalesce(resume_count.c.resume_count, 0)).outerjoin(resume_count, resume_count.c.user_id == User.id)
     count_query = select(func.count()).select_from(User)
     filters = []
     if keyword.strip():
@@ -68,26 +66,61 @@ def users(
         filters.append(or_(*kw_conds))
     if status:
         filters.append(User.status == status)
-    sort_columns = {
-        "username": User.username,
-        "email": User.email,
-        "role": User.role,
-        "resume_count": func.coalesce(resume_count.c.resume_count, 0),
-        "flow_points": User.flow_points,
-        "status": User.status,
-        "create_time": User.create_time,
-    }
-    sort_column = sort_columns.get(sort_by, User.create_time)
-    order_expr = sort_column.asc() if sort_order == "asc" else sort_column.desc()
-    rows, total = paginate_query(
-        db,
-        query,
-        count_query,
-        page,
-        page_size,
-        filters=filters,
-        order_by=(order_expr, User.id.desc()),
-    )
+
+    if sort_by == "resume_count":
+        resume_count = select(Resume.user_id, func.count(Resume.id).label("resume_count")).group_by(Resume.user_id).subquery()
+        query = select(User, func.coalesce(resume_count.c.resume_count, 0)).outerjoin(
+            resume_count, resume_count.c.user_id == User.id
+        )
+        sort_column = func.coalesce(resume_count.c.resume_count, 0)
+        order_expr = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+        rows, total = paginate_query(
+            db,
+            query,
+            count_query,
+            page,
+            page_size,
+            filters=filters,
+            order_by=(order_expr, User.id.desc()),
+        )
+        user_count_pairs = [(user, int(count)) for user, count in rows]
+    else:
+        # 常规排序只按当前页 user_id 聚合简历数，避免每次翻页都全表 GROUP BY resumes。
+        sort_columns = {
+            "username": User.username,
+            "email": User.email,
+            "role": User.role,
+            "flow_points": User.flow_points,
+            "status": User.status,
+            "create_time": User.create_time,
+        }
+        sort_column = sort_columns.get(sort_by, User.create_time)
+        order_expr = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+        user_rows, total = paginate_query(
+            db,
+            select(User),
+            count_query,
+            page,
+            page_size,
+            filters=filters,
+            order_by=(order_expr, User.id.desc()),
+            scalars=True,
+        )
+        user_ids = [user.id for user in user_rows]
+        counts_by_user = (
+            {
+                int(uid): int(cnt or 0)
+                for uid, cnt in db.execute(
+                    select(Resume.user_id, func.count(Resume.id))
+                    .where(Resume.user_id.in_(user_ids))
+                    .group_by(Resume.user_id)
+                ).all()
+            }
+            if user_ids
+            else {}
+        )
+        user_count_pairs = [(user, counts_by_user.get(user.id, 0)) for user in user_rows]
+
     items = [
         {
             "id": user.id,
@@ -97,10 +130,10 @@ def users(
             "role": user.role,
             "status": user.status,
             "flow_points": point_number(user.flow_points),
-            "resume_count": int(count),
+            "resume_count": count,
             "create_time": user.create_time,
         }
-        for user, count in rows
+        for user, count in user_count_pairs
     ]
     return success(page_data(items, total, page, page_size))
 

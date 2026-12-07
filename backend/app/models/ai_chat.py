@@ -32,6 +32,8 @@ class AiChatMessage(Base):
     __table_args__ = (
         Index("ix_ai_chat_messages_session_role_id", "session_id", "role", "id"),
         Index("ix_ai_chat_messages_status_create", "action_status", "create_time"),
+        # 定时孤儿回合清扫与对账均按「role + create_time 窗口」过滤，缺它只能扫整棵主键索引。
+        Index("ix_ai_chat_messages_role_create_id", "role", "create_time", "id"),
     )
 
     id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True, autoincrement=True)

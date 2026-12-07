@@ -613,6 +613,7 @@ def _backfill_early_message_feedback(
     from app.schemas.ai_chat import CHAT_FEEDBACK_RATINGS, CHAT_FEEDBACK_REASONS
 
     try:
+        # 使用 with_for_update 触发 InnoDB 当前读，避免 REPEATABLE READ 旧快照漏掉刚提交的反馈。
         msg = db.scalar(
             select(AiChatMessage)
             .where(
@@ -622,6 +623,7 @@ def _backfill_early_message_feedback(
             )
             .order_by(AiChatMessage.id.desc())
             .limit(1)
+            .with_for_update()
         )
     except Exception:
         return events
@@ -677,13 +679,7 @@ def record_agent_trace(db: Session, payload: AiServiceTraceRequest) -> int:
 
     events = [event for event in payload.events if isinstance(event, dict)]
     model_name = payload.model[:120] if isinstance(payload.model, str) and payload.model else None
-    initial_events = _backfill_early_message_feedback(
-        db,
-        trace_id=payload.trace_id,
-        user_id=payload.user_id,
-        events=events,
-    )
-    values = {
+    base_values = {
         "turn_id": payload.turn_id,
         "session_id": payload.session_id,
         "user_id": payload.user_id,
@@ -691,8 +687,6 @@ def record_agent_trace(db: Session, payload: AiServiceTraceRequest) -> int:
         "outcome": payload.outcome,
         "model": model_name,
         "prompt_versions": payload.prompt_versions or None,
-        "events": initial_events,
-        "event_count": len(initial_events),
     }
 
     def _apply_existing(row: AiAgentTrace) -> None:
@@ -717,8 +711,10 @@ def record_agent_trace(db: Session, payload: AiServiceTraceRequest) -> int:
             user_id=payload.user_id,
             events=merged_events,
         )
-        for key, value in values.items():
-            setattr(row, key, merged_events if key == "events" else (len(merged_events) if key == "event_count" else value))
+        for key, value in base_values.items():
+            setattr(row, key, value)
+        row.events = merged_events
+        row.event_count = len(merged_events)
         if hasattr(row, "_sa_instance_state"):
             flag_modified(row, "events")
         db.add(row)
@@ -731,7 +727,20 @@ def record_agent_trace(db: Session, payload: AiServiceTraceRequest) -> int:
         db.commit()
         return len(events)
 
-    db.add(AiAgentTrace(trace_id=payload.trace_id, **values))
+    initial_events = _backfill_early_message_feedback(
+        db,
+        trace_id=payload.trace_id,
+        user_id=payload.user_id,
+        events=events,
+    )
+    db.add(
+        AiAgentTrace(
+            trace_id=payload.trace_id,
+            **base_values,
+            events=initial_events,
+            event_count=len(initial_events),
+        )
+    )
     try:
         db.commit()
     except IntegrityError:

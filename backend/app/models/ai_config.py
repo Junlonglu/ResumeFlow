@@ -55,7 +55,11 @@ class FlowPointTransaction(Base):
     __tablename__ = "flow_point_transactions"
     # 点数流水页与对账都是「按用户取最近 N 条」，单列 user_id 索引会把每次
     # 翻页变成一次回表排序（RF-061）。
-    __table_args__ = (Index("ix_flow_point_tx_user_created", "user_id", "create_time"),)
+    __table_args__ = (
+        Index("ix_flow_point_tx_user_created", "user_id", "create_time"),
+        # 全员发放/撤回批次前缀匹配（feature_type + description LIKE '全员发放批次:...'）。
+        Index("ix_flow_point_tx_feature_desc", "feature_type", "description", mysql_length={"description": 64}),
+    )
 
     # SQLite 只对 INTEGER PRIMARY KEY 自增，BIGINT 主键插入必失败。单测里要跑
     # 真实的「写流水」路径（退款、发放），所以在这里声明 sqlite 变体；生产
