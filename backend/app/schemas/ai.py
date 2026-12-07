@@ -36,6 +36,10 @@ class UpdateResumeRequest(BaseModel):
     session_id: Optional[StrictInt] = None
     updates: list[dict[str, Any]] = Field(default_factory=list)
     from_library: list[int] = Field(default_factory=list)
+    # 可选元信息（title / language）与模板样式（template_id / template_config / fit_one_page），
+    # 与正文改动同走待确认暂存，用户点应用后才落库。
+    meta: Optional[dict[str, Any]] = None
+    style: Optional[dict[str, Any]] = None
     # 本轮已生成的待确认快照（Node 侧 state.pendingChange 原样回传），用于同轮多次叠加。
     base_resume_data: Optional[dict[str, Any]] = None
     # 同轮起算时对应的真实简历版本号与底稿（与 base_resume_data 配套，防止同轮多次调用间手改丢失）。

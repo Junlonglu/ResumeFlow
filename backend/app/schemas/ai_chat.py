@@ -30,6 +30,8 @@ class AiChatSendRequest(BaseModel):
     user_model_id: Optional[int] = None
     # 目标会话：省略时落到该简历最近一次的会话（兼容旧前端的 1:1 行为）。
     session_id: Optional[int] = None
+    # 前端只读上下文（如当前渲染页数 page_count），不落库，仅注入本轮模型上下文。
+    client_meta: Optional[dict[str, Any]] = None
 
 
 # 会话标题上限，与 ai_chat_sessions.title 的 String(120) 留出余量。
@@ -71,6 +73,7 @@ class AiChatRegenerateRequest(BaseModel):
     model_config_id: Optional[int] = None
     user_model_id: Optional[int] = None
     session_id: Optional[int] = None
+    client_meta: Optional[dict[str, Any]] = None
 
 
 CHAT_FEEDBACK_RATINGS = ("up", "down")
@@ -129,6 +132,8 @@ class AiChatSendResponse(BaseModel):
 class AiChatDecisionResponse(BaseModel):
     assistant_message: AiChatMessageOut
     resume_data: Optional[dict[str, Any]] = None
+    # 本次 apply 同步变更的简历元信息/模板样式（title / language / template_id / template_config）。
+    resume_meta: Optional[dict[str, Any]] = None
     # 写入后的新版本号。前端必须把它同步到本地，否则下一次自动保存会拿旧
     # 版本号去比，立刻 409。
     revision: Optional[int] = None

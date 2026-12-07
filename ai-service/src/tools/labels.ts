@@ -82,11 +82,27 @@ export function toolStepLabel(toolName: string, args: unknown): string {
   switch (toolName) {
     case "update_resume": {
       const library = Array.isArray(raw.from_library) ? raw.from_library.length : 0;
-      if (library && !Array.isArray(raw.changes)) return `从信息库导入 ${library} 条`;
+      const hasMeta = Boolean(raw.meta && typeof raw.meta === "object" && Object.keys(raw.meta as object).length);
+      const hasStyle = Boolean(raw.style && typeof raw.style === "object" && Object.keys(raw.style as object).length);
+      if (library && !Array.isArray(raw.changes) && !hasMeta && !hasStyle) return `从信息库导入 ${library} 条`;
       const { labels, items } = changeLabels(raw.changes);
+      if (hasStyle && !labels.includes("排版样式")) labels.push("排版样式");
+      if (hasMeta && !labels.includes("简历设置")) labels.push("简历设置");
       if (!labels.length) return "修改简历";
-      const scope = labels.join("、");
+      const display = labels.length > 3 ? [...labels.slice(0, 3), "…"] : labels;
+      const scope = display.join("、");
       return items ? `修改${scope}（${items} 条）` : `修改${scope}`;
+    }
+    case "inspect_resumes": {
+      const action = String(raw.action ?? "");
+      if (action === "list_resumes") {
+        const q = clamp(String(raw.query ?? ""), 16);
+        return q ? `检索其他简历「${q}」` : "查看其他简历列表";
+      }
+      if (action === "read_resume") return "读取其他简历内容";
+      if (action === "list_versions") return "查看历史版本列表";
+      if (action === "diff_version") return "对比历史版本差异";
+      return "查阅简历与版本";
     }
     case "ask_user": {
       const questions = Array.isArray(raw.questions) ? raw.questions.length : 0;
@@ -149,6 +165,20 @@ export function toolStepEnd(toolName: string, result: unknown, isError: boolean)
   if (toolName === "save_library") {
     const pending = Array.isArray(details.pending_info_fragments) ? details.pending_info_fragments : [];
     return { ok: true, detail: pending.length ? `整理出 ${pending.length} 条待确认信息` : "没有可保存的信息" };
+  }
+  if (toolName === "inspect_resumes") {
+    const action = String(details.action ?? "");
+    if (action === "list_resumes") {
+      const items = Array.isArray(details.items) ? details.items : [];
+      return { ok: true, detail: items.length ? `找到 ${items.length} 份简历` : "没有其他简历" };
+    }
+    if (action === "list_versions") {
+      const items = Array.isArray(details.items) ? details.items : [];
+      return { ok: true, detail: items.length ? `共 ${items.length} 个历史版本` : "暂无历史版本" };
+    }
+    if (action === "read_resume") return { ok: true, detail: "已读取目标简历" };
+    if (action === "diff_version") return { ok: true, detail: "已获取版本差异" };
+    return { ok: true };
   }
   if (toolName === "web_search") {
     const count = typeof details.count === "number" ? details.count : 0;

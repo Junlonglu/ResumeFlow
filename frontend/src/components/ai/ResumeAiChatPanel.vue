@@ -7,6 +7,7 @@ import AiComposer from "@/components/ai/AiComposer.vue"
 import { CHAT_SKILLS, type ChatSkill } from "@/components/ai/chatSkills"
 import { renderMarkdown } from "@/lib/markdown"
 import { showGlobalToast } from "@/utils/toast"
+import { hasJdMatchContext } from "@/utils/jdContext"
 import {
   CHAT_FEEDBACK_REASON_OPTIONS,
   type AiChatAttachment,
@@ -128,14 +129,7 @@ defineExpose({ restoreDraft })
 function canSaveAsNew(message: ChatMessage, index: number): boolean {
   if (!message.optimized_resume_data) return false
   if (props.jdMessageId != null && Number(message.id) === props.jdMessageId) return true
-  for (let i = index - 1; i >= 0; i--) {
-    const prev = props.messages[i]
-    if (prev.role === "user") {
-      const text = (prev.content || "").trim()
-      return text.startsWith("/JD匹配") || text.startsWith("/JD优化")
-    }
-  }
-  return false
+  return hasJdMatchContext(props.messages, index)
 }
 
 const copiedId = ref<number | string | null>(null)

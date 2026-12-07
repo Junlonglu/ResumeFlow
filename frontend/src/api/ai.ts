@@ -97,6 +97,20 @@ export const getResumeChatMessagesApi = (resumeId: number, sessionId?: number | 
   request.get(`/ai/resume-chat/${resumeId}/messages`, { params: sessionId ? { session_id: sessionId } : {} })
 export const clearResumeChatMessagesApi = (resumeId: number, sessionId?: number | null) =>
   request.delete(`/ai/resume-chat/${resumeId}/messages`, { params: sessionId ? { session_id: sessionId } : {} })
+export interface AiChatDecisionResumeMeta {
+  title?: string
+  language?: string
+  template_id?: string
+  template_config?: Record<string, unknown>
+}
+
+export interface AiChatDecisionResponse {
+  assistant_message: any
+  resume_data?: Record<string, unknown> | null
+  resume_meta?: AiChatDecisionResumeMeta | null
+  revision?: number | null
+}
+
 export const decideResumeChatChangeApi = (
   resumeId: number,
   messageId: number,
@@ -104,7 +118,7 @@ export const decideResumeChatChangeApi = (
   mergedResumeData?: any,
   expectRevision?: number | null,
 ) =>
-  request.post(`/ai/resume-chat/${resumeId}/messages/${messageId}/decision`, {
+  request.post<AiChatDecisionResponse, AiChatDecisionResponse>(`/ai/resume-chat/${resumeId}/messages/${messageId}/decision`, {
     action,
     ...(action === "apply" && mergedResumeData ? { merged_resume_data: mergedResumeData } : {}),
     ...(expectRevision != null ? { expect_revision: expectRevision } : {}),
@@ -374,6 +388,8 @@ type ChatTurnPayload = {
   /** 用户自带模型 id；0 明确使用平台模型，留空由服务端按默认解析。 */
   user_model_id?: number | null
   session_id?: number | null
+  /** 前端只读渲染上下文（如当前页数 page_count），不落库。 */
+  client_meta?: { page_count?: number }
 }
 
 export const sendResumeChatMessageStreamApi = (resumeId: number, data: ChatTurnPayload & { content: string }, callbacks?: StreamCallbacks) =>

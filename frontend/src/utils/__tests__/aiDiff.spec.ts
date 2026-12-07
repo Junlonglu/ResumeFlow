@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest"
 import {
+  BASICS_CUSTOM_FIELDS_ENTRY_KEY,
+  BASICS_FIELD_ORDER_ENTRY_KEY,
+  FIELD_LABELS_ENTRY_KEY,
+  HIDDEN_SECTIONS_ENTRY_KEY,
+  ITEM_ORDER_ENTRY_KEY,
+  META_LANGUAGE_ENTRY_KEY,
+  META_STYLE_ENTRY_KEY,
+  META_TEMPLATE_ENTRY_KEY,
+  META_TITLE_ENTRY_KEY,
+  RESUME_META_KEY,
+  RESUME_SETTINGS_SECTION_KEY,
+  SECTION_ORDER_ENTRY_KEY,
   SECTION_TITLE_ENTRY_KEY,
+  SKILLS_OPTIONS_ENTRY_KEY,
   buildSelectedResumeData,
   diffResume,
   diffSection,
@@ -8,6 +21,7 @@ import {
   sectionEntriesForReview,
   sectionValue,
 } from "@/utils/aiDiff"
+import { composeEntry, reviewFieldRows } from "@/utils/reviewDraft"
 
 function resumeFixture() {
   return {
@@ -266,5 +280,193 @@ describe("diffResume", () => {
     const keys = sections.map((section) => section.key)
     expect(keys).toContain("summary")
     expect(keys).toContain("skills")
+  })
+
+  it("支持模块顺序、模块显隐（含清空为 []）、字段名与技能展示方式的审阅与勾选", () => {
+    const before = resumeFixture() as any
+    before.layout.section_order = ["basics", "summary", "work", "skills"]
+    before.layout.hidden_sections = ["awards"]
+    before.layout.skills_options = { show_keywords: true, description_inline: false }
+    const after = JSON.parse(JSON.stringify(before))
+    after.layout.section_order = ["basics", "work", "summary", "skills"]
+    after.layout.hidden_sections = []
+    after.layout.field_labels = { work: { company: "机构" } }
+    after.layout.skills_options = { show_keywords: true, description_inline: true }
+
+    const sections = diffResume(before, after)
+    const settings = sections.find((s) => s.key === RESUME_SETTINGS_SECTION_KEY)
+    expect(settings).toBeDefined()
+    const keys = settings!.changes.map((c) => c.entryKey)
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        SECTION_ORDER_ENTRY_KEY,
+        HIDDEN_SECTIONS_ENTRY_KEY,
+        FIELD_LABELS_ENTRY_KEY,
+        SKILLS_OPTIONS_ENTRY_KEY,
+      ]),
+    )
+
+    const partialIds = settings!.changes
+      .filter((c) => c.entryKey === SECTION_ORDER_ENTRY_KEY || c.entryKey === HIDDEN_SECTIONS_ENTRY_KEY)
+      .map((c) => c.id)
+    const merged = buildSelectedResumeData(before, after, partialIds, sections) as any
+    expect(merged.layout.section_order).toEqual(after.layout.section_order)
+    expect(merged.layout.hidden_sections).toEqual([])
+    expect(merged.layout.skills_options.description_inline).toBe(false)
+  })
+
+  it("支持基本信息字段顺序与自定义字段独立勾选，不覆盖未勾选正文", () => {
+    const before = resumeFixture() as any
+    before.basics.field_config = {
+      phone: { label: "电话", row: 1, order: 1 },
+      email: { label: "邮箱", row: 1, order: 2 },
+    }
+    before.basics.custom_fields = [{ id: "cf_1", label: "年龄", value: "24岁", row: 1, order: 3 }]
+    const after = JSON.parse(JSON.stringify(before))
+    after.basics.email = "new@b.com"
+    after.basics.field_config.email = { label: "邮箱", row: 2, order: 1 }
+    after.basics.custom_fields.push({ id: "cf_2", label: "微信", value: "wx001", row: 2, order: 2 })
+
+    const sections = diffResume(before, after)
+    const basicsSection = sections.find((s) => s.key === "basics")!
+    const orderChange = basicsSection.changes.find((c) => c.entryKey === BASICS_FIELD_ORDER_ENTRY_KEY)!
+    const customChange = basicsSection.changes.find((c) => c.entryKey === BASICS_CUSTOM_FIELDS_ENTRY_KEY)!
+    expect(orderChange).toBeDefined()
+    expect(customChange).toBeDefined()
+
+    const merged = buildSelectedResumeData(before, after, [orderChange.id, customChange.id], sections) as any
+    expect(merged.basics.email).toBe("a@b.com")
+    expect(merged.basics.field_config.email.row).toBe(2)
+    expect(merged.basics.custom_fields).toHaveLength(2)
+  })
+
+  it("支持列表模块条目展示顺序变化与按勾选重排", () => {
+    const before = resumeFixture()
+    const after = resumeFixture()
+    after.work = [after.work[1], after.work[0]]
+
+    const sections = diffResume(before, after)
+    const workSection = sections.find((s) => s.key === "work")!
+    const orderChange = workSection.changes.find((c) => c.entryKey === ITEM_ORDER_ENTRY_KEY)!
+    expect(orderChange).toBeDefined()
+
+    const applied = buildSelectedResumeData(before, after, [orderChange.id], sections)
+    expect(applied.work.map((w) => w.company)).toEqual(["乙公司", "甲公司"])
+
+    const skipped = buildSelectedResumeData(before, after, [], sections)
+    expect(skipped.work.map((w) => w.company)).toEqual(["甲公司", "乙公司"])
+  })
+
+  it("支持 _meta（标题/语言/模板/排版样式）审阅、微调标题与按勾选带回", () => {
+    const before = resumeFixture()
+    const after = {
+      ...resumeFixture(),
+      [RESUME_META_KEY]: {
+        title: "Senior Backend Resume",
+        language: "en-US",
+        template_id: "compact_matrix",
+        template_config: { line_height: 1.38, theme_color: "#1e3a8a" },
+      },
+    }
+    const sections = diffResume(before, after, {
+      title: "后端简历",
+      language: "zh-CN",
+      template_id: "tech",
+      template_config: { line_height: 1.5, theme_color: "#2563eb" },
+    })
+    const settings = sections.find((s) => s.key === RESUME_SETTINGS_SECTION_KEY)!
+    expect(settings.changes.map((c) => c.entryKey)).toEqual(
+      expect.arrayContaining([
+        META_TITLE_ENTRY_KEY,
+        META_LANGUAGE_ENTRY_KEY,
+        META_TEMPLATE_ENTRY_KEY,
+        META_STYLE_ENTRY_KEY,
+      ]),
+    )
+    const titleChange = settings.changes.find((c) => c.entryKey === META_TITLE_ENTRY_KEY)!
+    const styleChange = settings.changes.find((c) => c.entryKey === META_STYLE_ENTRY_KEY)!
+    const merged = buildSelectedResumeData(before, after, [titleChange.id, styleChange.id], sections, {
+      [titleChange.id]: "Custom Title",
+    }) as any
+    expect(merged[RESUME_META_KEY]).toEqual({
+      title: "Custom Title",
+      template_config: { line_height: 1.38, theme_color: "#1e3a8a" },
+    })
+  })
+
+  it("微调其中一条亮点时保留同条目其他亮点的 <strong> 富文本标记", () => {
+    const entry = {
+      id: "work_1",
+      company: "甲公司",
+      highlights: ["将延迟降低 <strong>40%</strong>", "重构消息队列"],
+    }
+    const rows = reviewFieldRows(entry)
+    const updated = composeEntry(entry, rows, {
+      highlights: "将延迟降低 40%\n重构分布式消息队列",
+    }) as typeof entry
+    expect(updated.highlights).toEqual(["将延迟降低 <strong>40%</strong>", "重构分布式消息队列"])
+  })
+
+  it("排版样式 diff 中模块间距按 px 展示、页边距按 mm 展示", () => {
+    const before = resumeFixture()
+    const after = {
+      ...resumeFixture(),
+      [RESUME_META_KEY]: {
+        template_config: {
+          section_margin_top: 6,
+          section_title_margin_bottom: 4,
+          page_margin_top: 10,
+        },
+      },
+    }
+    const sections = diffResume(before, after, {
+      template_config: {
+        section_margin_top: 12,
+        section_title_margin_bottom: 8,
+        page_margin_top: 16,
+      },
+    })
+    const styleCard = sections
+      .find((s) => s.key === RESUME_SETTINGS_SECTION_KEY)
+      ?.changes.find((c) => c.entryKey === META_STYLE_ENTRY_KEY)
+    expect(styleCard).toBeDefined()
+    expect(styleCard!.after).toContain("模块上间距：6px")
+    expect(styleCard!.after).toContain("模块标题间距：4px")
+    expect(styleCard!.after).toContain("首页上边距：10mm")
+    expect(styleCard!.after).not.toContain("6mm")
+  })
+
+  it("原简历无自定义字段时，取消勾选自定义字段卡片不会将其泄漏写入", () => {
+    const before = resumeFixture() as any
+    const after = JSON.parse(JSON.stringify(before))
+    after.basics.title = "高级后端工程师"
+    after.basics.custom_fields = [{ id: "cf_1", label: "微信", value: "wx_1", row: 1, order: 5 }]
+    after.basics.field_config = { phone: { label: "电话", row: 2, order: 1 } }
+
+    const sections = diffResume(before, after)
+    const basicsSection = sections.find((s) => s.key === "basics")!
+    const contentChange = basicsSection.changes.find(
+      (c) => c.entryKey !== BASICS_CUSTOM_FIELDS_ENTRY_KEY && c.entryKey !== BASICS_FIELD_ORDER_ENTRY_KEY,
+    )!
+    const merged = buildSelectedResumeData(before, after, [contentChange.id], sections) as any
+    expect(merged.basics.title).toBe("高级后端工程师")
+    expect(merged.basics.custom_fields).toBeUndefined()
+    expect(merged.basics.field_config).toBeUndefined()
+  })
+
+  it("仅调整 basics.custom_fields 的行号/顺序时也能生成字段顺序 diff 并正确应用", () => {
+    const before = resumeFixture() as any
+    before.basics.custom_fields = [{ id: "cf_1", label: "年龄", value: "25岁", row: 1, order: 4 }]
+    const after = JSON.parse(JSON.stringify(before))
+    after.basics.custom_fields = [{ id: "cf_1", label: "年龄", value: "25岁", row: 2, order: 1 }]
+
+    const sections = diffResume(before, after)
+    const basicsSection = sections.find((s) => s.key === "basics")!
+    const orderChange = basicsSection.changes.find((c) => c.entryKey === BASICS_FIELD_ORDER_ENTRY_KEY)!
+    expect(orderChange).toBeDefined()
+
+    const merged = buildSelectedResumeData(before, after, [orderChange.id], sections) as any
+    expect(merged.basics.custom_fields[0].row).toBe(2)
+    expect(merged.basics.custom_fields[0].order).toBe(1)
   })
 })

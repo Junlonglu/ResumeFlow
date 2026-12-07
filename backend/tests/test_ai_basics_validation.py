@@ -41,7 +41,7 @@ class ValidateBasicsFieldUpdateTest(unittest.TestCase):
         self.assertIn("变化", issue)
 
     def test_empty_or_missing_basics_is_rejected(self):
-        for basics in (None, {}, {"location": ""}):
+        for basics in (None, {}):
             with self.subTest(basics=basics):
                 optimized, suggestions, issue = validate_propose_change(
                     CURRENT,
@@ -50,6 +50,16 @@ class ValidateBasicsFieldUpdateTest(unittest.TestCase):
                 self.assertIsNone(optimized)
                 self.assertEqual(suggestions, [])
                 self.assertTrue(issue)
+
+    def test_explicit_clear_basics_field_is_allowed(self):
+        optimized, suggestions, issue = validate_propose_change(
+            CURRENT,
+            [{"section": "basics", "proposed": {"location": ""}}],
+        )
+        self.assertEqual(issue, "")
+        self.assertIsNotNone(optimized)
+        self.assertEqual(optimized["basics"]["location"], "")
+        self.assertIn("所在城市", suggestions[0])
 
 
 if __name__ == "__main__":

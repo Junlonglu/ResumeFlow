@@ -12,6 +12,7 @@ import { createUpdateResumeTool } from "./tools/resume.js";
 import { createLibraryTools } from "./tools/library.js";
 import { createAskUserTool } from "./tools/questions.js";
 import { createUseSkillTool } from "./tools/skill.js";
+import { createWorkspaceTool } from "./tools/workspace.js";
 import { createTurnState, type TurnState } from "./tools/state.js";
 import { createWebSearchTool } from "./tools/search.js";
 import { skillTraceEntry, toolQualitySteps, toolStepEnd, toolStepLabel, type ToolQualityStep, type ToolTraceEntry } from "./tools/labels.js";
@@ -101,6 +102,7 @@ function parseModelJson(text: string): unknown {
 function toolStageText(toolName: string): string {
   if (toolName === "search_library") return "正在读取信息库";
   if (toolName === "save_library") return "正在整理信息";
+  if (toolName === "inspect_resumes") return "正在查阅简历记录";
   if (toolName === "web_search") return "正在联网核实";
   if (toolName === "use_skill") return "正在准备方法";
   return "正在改简历";
@@ -165,6 +167,7 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
   };
   const resumeTool = createUpdateResumeTool(toolDeps);
   const libraryTools = createLibraryTools(toolDeps);
+  const workspaceTool = createWorkspaceTool(toolDeps);
   const questionsTool = createAskUserTool(toolState);
   const skillTool = createUseSkillTool();
   const searchTool = isSearchEnabled(config)
@@ -259,10 +262,11 @@ export async function runChat(input: AgentInput, emit: Emit, signal?: AbortSigna
       "ask_user",
       "search_library",
       "save_library",
+      "inspect_resumes",
       "use_skill",
       ...(searchTool ? ["web_search" as const] : []),
     ],
-    customTools: [resumeTool, ...libraryTools, questionsTool, skillTool, ...(searchTool ? [searchTool] : [])],
+    customTools: [resumeTool, ...libraryTools, workspaceTool, questionsTool, skillTool, ...(searchTool ? [searchTool] : [])],
     // 非推理模型强制 off：强行开启思考档位可能导致返回空消息。
     thinkingLevel: input.thinkingLevel ?? (model.reasoning ? "medium" : "off"),
   });

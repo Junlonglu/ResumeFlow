@@ -128,7 +128,7 @@ vitaflow/
 - 会话搜索（跨简历，命中标题或任意消息内容）：`GET /ai/resume-chat/sessions/search?q=&limit=`，结果带 `resume_title`
 - 变更决策与反馈：`POST /ai/resume-chat/{resume_id}/messages/{message_id}/decision`（apply / reject）、`POST /ai/resume-chat/{resume_id}/messages/{message_id}/feedback`（点赞/点踩与可选点踩原因枚举，同步写入 L1 轨迹）、`DELETE /ai/resume-chat/{resume_id}/messages?session_id=`
 - 历史：`GET /ai/resume-chat/{resume_id}/messages?session_id=`（省略 session_id 时落在该简历最近一次会话，兼容旧前端）
-- **服务间回调**：ai-service 回调端点共 5 个——`POST /ai/service/tool/update-resume`（唯一的简历写入工具）、`GET /ai/service/tool/info-fragments/search`、`POST /ai/service/tool/info-fragments/propose`、`POST /ai/service/usage`（结算）、`POST /ai/service/trace`（轨迹）。工具白名单见 `docs/ai/resume-agent.md`。
+- **服务间回调**：ai-service 回调端点共 7 个——`POST /ai/service/tool/update-resume`（唯一的简历写入工具）、`GET /ai/service/tool/info-fragments/search`、`POST /ai/service/tool/info-fragments/propose`、`GET /ai/service/tool/resumes/search`（跨简历只读检索）、`GET /ai/service/tool/resumes/versions`（历史版本与差异只读）、`POST /ai/service/usage`（结算）、`POST /ai/service/trace`（轨迹）。工具白名单见 `docs/ai/resume-agent.md`。
 
 **信息库（原子信息）`info_fragments.py`**
 - 列表：`GET /info-fragments`（`kind` / `q` 关键词 / `tag` / `page` / `page_size`，返回 `items` + `total` + 各分类 `counts`）、`GET /info-fragments/meta`（分类定义、字段表、上限）
@@ -256,7 +256,7 @@ vitaflow/
 要点：
 - 列表型 section 的每个条目都有稳定 `id`，AI 的增量更新**按 id 定位**，避免整段覆盖；缺 id / id 重复由规范化补成 `{prefix}_{n}`。
 - 日期一律 `"YYYY.MM"`；`highlights` / `keywords` 是字符串数组（也接受换行/分号文本，规范化时切分去重）。
-- `layout` 控制顺序、显隐、标题文案，模板只负责视觉，不决定结构；Agent 契约明确「不要手改 layout」。
+- `layout` 控制顺序、显隐、标题文案与技能展示方式，模板只负责视觉；Agent 可通过 `update_resume` 提议调整 `layout`、元信息与模板样式，均经待确认审批后生效。
 - `custom_sections` 支持用户自定义模块（证书 / 语言 / 竞赛 / 培训 / 论文 / 志愿 / 实习），用 `preset_type` 标记类型，渲染、导入与信息库都按它匹配。
 - 规范化只做「补齐 + 清洗」，**不删除未知字段**，旧简历的历史字段不会因升级被吞掉。
 
@@ -314,8 +314,8 @@ createAgentSession({ cwd, sessionManager: SessionManager.inMemory(cwd), resource
 
 | 层 | 内容 | 量级 |
 |---|---|---|
-| 常驻 | `DEFAULT_SYSTEM_PROMPT`（`src/prompt.ts`）：唯一写入入口 `update_resume`、事实底线、信息库用法、回复风格，外加一行技能目录与跨轮接力约束 | 约 490 字符 |
-| 每轮 | `buildContextPrompt()`：字段清单（一行一模块）→ 用户写作偏好 → 当前简历 JSON（代码块）→ 摘要 → 最近对话 → 待确认修改 → 本轮技能正文 | 随简历与历史变化 |
+| 常驻 | `DEFAULT_SYSTEM_PROMPT`（`src/prompt.ts`）：唯一写入入口 `update_resume`、事实底线、信息库用法、回复风格，外加一行技能目录与跨轮接力约束 | 约 580 字符 |
+| 每轮 | `buildContextPrompt()`：字段清单（一行一模块）→ 用户写作偏好 → 当前简历 JSON（代码块）→ 当前版面与自检 → 摘要 → 最近对话 → 待确认修改 → 本轮技能正文 | 随简历与历史变化 |
 | 按需 | 内置技能正文（`src/skills.ts`）、用户自建技能（`req.body.skills`） | 只在本轮用到时 |
 
 **顺序不是随意的**：按「常驻规则 → 字段结构 → 写作偏好 → 简历 → 摘要 → 历史 → 待确认 → 本轮技能正文」排，稳定内容连续在前、技能正文后置，换技能时不击穿前面整份简历的前缀缓存；顺序只在 `buildContextPrompt()` 一处决定，技能正文与写作偏好通过 `options` 传入而非预先拼进 `basePrompt`。
@@ -327,16 +327,17 @@ createAgentSession({ cwd, sessionManager: SessionManager.inMemory(cwd), resource
 - `prompt.ts` 仍显式覆盖 pi 的「编码助手」人设，关闭 `noContextFiles` / `noSkills`，并在传了 `resourceLoader` 后 `await loader.reload()`。
 - `taskPrompts.ts`：三类一次性任务 `generate_resume` / `import_resume` / `chat_summary`，各自 system prompt + 约束（只输出合法 JSON、禁编造事实、禁编造量化指标）。
 
-### 7.6 工具清单（白名单：5 个常驻 + 1 个可选）
+### 7.6 工具清单（白名单：6 个常驻 + 1 个可选）
 
 | 工具 | 作用 | 是否回调 FastAPI |
 |---|---|---|
-| `update_resume` | **唯一写入口**：一组 `changes[]`（`section` + `items` / `fields` / `removed_ids`）与 `from_library[]`，一次提交多模块改动或信息库导入 | 是 → `/service/tool/update-resume`；结果进 `pending_change` |
+| `update_resume` | **唯一写入口**：一组 `changes[]`（`section` + `items` / `fields` / `removed_ids` / `item_order`）、`from_library[]`、`meta?`（标题/语言）与 `style?`（模板/样式/`fit_one_page`），一次提交多模块改动或信息库导入 | 是 → `/service/tool/update-resume`；结果进 `pending_change` |
 | `ask_user` | 向用户提问（缺信息时澄清，最多 3 个） | 否，仅产出结构化问题 |
 | `search_library` | 检索用户信息库（关键词 + 分类，最多 20 条） | 是 → `/service/tool/info-fragments/search`（GET），只读 |
 | `save_library` | 把对话里整理出的新事实存进信息库 | 是 → `/service/tool/info-fragments/propose`；结果进 `pending_fragments`，用户确认后才入库 |
+| `inspect_resumes` | 跨简历只读检索/读取与当前简历历史版本/差异查看 | 是 → `/service/tool/resumes/search` 与 `/service/tool/resumes/versions`（GET），只读 |
 | `use_skill` | 按名称取用内置技能正文 | 否，读 `src/skills.ts` |
-| `web_search` | 联网搜索（公司/岗位/技术事实核查） | 否；仅当配置 `SEARCH_PROVIDER` 时注册（可选第 6 个） |
+| `web_search` | 联网搜索（公司/岗位/技术事实核查） | 否；仅当配置 `SEARCH_PROVIDER` 时注册（可选第 7 个） |
 
 **`read` / `bash` / `edit` / `write` 全部禁用**。多用户 Web 场景下 `bash` 是明确的安全风险，这一条不可回退。
 

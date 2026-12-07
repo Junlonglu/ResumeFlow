@@ -69,6 +69,23 @@ test("argsDigest covers the remaining tools", () => {
   assert.equal(argsDigest("web_search", { query: "行业薪酬", count: 5 }).count, 5);
   assert.equal(argsDigest("ask_user", { questions: [{ question: "a" }, { question: "b" }] }).questions, 2);
   assert.equal(argsDigest("use_skill", { name: "诊断" }).skill, "诊断");
+  assert.deepEqual(
+    argsDigest("inspect_resumes", { action: "list_resumes", query: "后端", limit: 5 }),
+    {
+      keys: ["action", "limit", "query"],
+      args_chars: JSON.stringify({ action: "list_resumes", query: "后端", limit: 5 }).length,
+      kind: "list_resumes",
+      query_chars: 2,
+      count: 5,
+    },
+  );
+  const styleDigest = argsDigest("update_resume", {
+    meta: { title: "新标题" },
+    style: { template_id: "tech", fit_one_page: true },
+  });
+  assert.deepEqual(styleDigest.sections, ["meta", "style"]);
+  assert.equal(styleDigest.fields, 3);
+  assert.ok(!JSON.stringify(styleDigest).includes("新标题"));
   assert.deepEqual(argsDigest("unknown_tool", { x: 1 }).keys, ["x"]);
 });
 
@@ -153,6 +170,37 @@ test("classifyToolFailure maps backend and local failures into L1 reason_code wi
 
   assert.equal(sanitizeReasonPath("changes[0].fields"), "changes[0].fields");
   assert.equal(sanitizeReasonPath("包含中文简历内容"), null);
+
+  const workspaceValidation = classifyToolFailure({
+    toolName: "inspect_resumes",
+    isError: false,
+    args: { action: "read_resume" },
+    result: {
+      details: {
+        ok: false,
+        category: "validation",
+        reason: "缺少 target_resume_id",
+        reason_code: "invalid_proposal",
+        reason_path: "target_resume_id",
+      },
+    },
+  });
+  assert.equal(workspaceValidation.reasonCode, "invalid_proposal");
+  assert.equal(workspaceValidation.reasonPath, "target_resume_id");
+
+  const styleErr = classifyToolFailure({
+    toolName: "update_resume",
+    isError: false,
+    args: { style: { template_id: "bad_tpl" } },
+    result: {
+      details: {
+        ok: false,
+        category: "validation",
+        reason: "不支持的模板 ID：bad_tpl",
+      },
+    },
+  });
+  assert.equal(styleErr.reasonPath, "style.template_id");
 });
 
 test("classifyToolFailure locates the failing entry across multiple update_resume changes", () => {

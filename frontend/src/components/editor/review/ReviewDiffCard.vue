@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
 import { RotateCcw } from "lucide-vue-next"
-import { SECTION_TITLE_ENTRY_KEY, plainTextOf, type DiffItem } from "@/utils/aiDiff"
+import { META_TITLE_ENTRY_KEY, SECTION_TITLE_ENTRY_KEY, plainTextOf, type DiffItem } from "@/utils/aiDiff"
 import { isEditablePayload } from "@/utils/reviewDraft"
 import ReviewEntryFields from "./ReviewEntryFields.vue"
 import ReviewModeSwitch from "./ReviewModeSwitch.vue"
@@ -101,7 +101,7 @@ function restore() {
           v-else-if="!comparing"
           :key="editorKey"
           :payload="props.override !== undefined ? props.override : props.payload"
-          :fallback-label="props.item.entryKey === SECTION_TITLE_ENTRY_KEY ? '模块标题' : '内容'"
+          :fallback-label="props.item.entryKey === SECTION_TITLE_ENTRY_KEY ? '模块标题' : props.item.entryKey === META_TITLE_ENTRY_KEY ? '简历标题' : '内容'"
           @input="emit('edit', $event)"
         />
         <WordDiffText v-else :before="props.item.before" :after="afterText" side="after" />

@@ -485,6 +485,13 @@ def update_share_settings(
     return success(_share_data(resume), "分享设置已更新")
 
 
+def _resolve_preview_meta(resume: Any, data: dict[str, Any] | None) -> tuple[dict[str, Any], str, dict[str, Any], str]:
+    """剥离审阅草稿中的 `_meta`，以与落库同构的基线合并出本次预览使用的模板、样式与语言。"""
+    from app.services.ai_chat.changes import resolve_resume_meta_for_render
+
+    return resolve_resume_meta_for_render(resume, data)
+
+
 @router.get("/{resume_id}/preview-html", response_class=HTMLResponse)
 def preview_html(
     resume_id: int,
@@ -507,13 +514,9 @@ def preview_html(
             data = message.optimized_resume_data
     # 渲染需要的四个值先取成普通对象，再结束只读事务：模板渲染虽比 Chromium 快，
     # 但它仍在请求事务窗口内，连接池紧张时每一秒都在加重排队（RF-053）。
-    template_id, template_config, language = (
-        resume.template_id,
-        resume.template_config,
-        resume.language,
-    )
+    clean_data, template_id, template_config, language = _resolve_preview_meta(resume, data)
     db.rollback()
-    html = render_resume_html(data, template_id, template_config, language)
+    html = render_resume_html(clean_data, template_id, template_config, language)
     return HTMLResponse(content=html, headers={"Cache-Control": "no-store"})
 
 
@@ -525,17 +528,12 @@ def preview_html_by_data(
     current_user: User = Depends(get_current_user),
 ):
     resume = get_resume(db, current_user.id, resume_id)
+    clean_data, template_id, template_config, language = _resolve_preview_meta(resume, payload.resume_data)
     # 标题是内容的一部分（翻译后的标题不能被 locale 重置），规范化后原样保留
-    data = deepcopy(payload.resume_data)
-    titles_in = deepcopy((data.get("layout") or {}).get("section_titles"))
-    data = normalize_resume_data(data, {"language": resume.language})
+    titles_in = deepcopy((clean_data.get("layout") or {}).get("section_titles"))
+    data = normalize_resume_data(clean_data, {"language": language})
     if isinstance(titles_in, dict) and titles_in:
         data.setdefault("layout", {})["section_titles"] = {**data.get("layout", {}).get("section_titles", {}), **titles_in}
-    template_id, template_config, language = (
-        resume.template_id,
-        resume.template_config,
-        resume.language,
-    )
     db.rollback()
     html = render_resume_html(data, template_id, template_config, language)
     return HTMLResponse(content=html, headers={"Cache-Control": "no-store"})

@@ -55,6 +55,36 @@ describe("toUpdates", () => {
     assert.deepEqual(toUpdates([{ section: "basics", fields: { location: "深圳" } }]), [
       { section: "basics", proposed: { location: "深圳" } },
     ]);
+    // 显式清空字段（空串 / 空数组）与 item_order 重排都必须保留
+    assert.deepEqual(
+      toUpdates([
+        { section: "basics", fields: { expected_salary: "" } },
+        { section: "layout", fields: { hidden_sections: [] } },
+        { section: "work", item_order: ["work_2", "work_1"] },
+      ]),
+      [
+        { section: "basics", proposed: { expected_salary: "" } },
+        { section: "layout", proposed: { hidden_sections: [] } },
+        { section: "work", proposed: [], item_order: ["work_2", "work_1"] },
+      ],
+    );
+  });
+
+  it("allows meta/style-only updates without changes[]", async () => {
+    const { tool, calls } = buildTool(() => ok(["已修改：简历模板（紧凑矩阵）"]));
+    const result: any = await tool.execute(
+      "call_style",
+      {
+        meta: { title: "Senior Resume", language: "en-US" },
+        style: { template_id: "compact_matrix", fit_one_page: true },
+      } as never,
+      undefined as never,
+      undefined as never,
+      undefined as never,
+    );
+    assert.equal(result.details.ok, true);
+    assert.deepEqual(calls[0].body.meta, { title: "Senior Resume", language: "en-US" });
+    assert.deepEqual(calls[0].body.style, { template_id: "compact_matrix", fit_one_page: true });
   });
 
   it("drops empty changes so an accidental call cannot stage nothing", () => {

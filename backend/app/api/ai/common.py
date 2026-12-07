@@ -145,10 +145,18 @@ def _ai_service_stream_response(
     model_config_id: int | None = None,
     session_id: int | None = None,
     user_model_id: int | None = None,
+    client_meta: dict[str, Any] | None = None,
 ) -> StreamingResponse:
     """代理对话回合到 AI 服务，只传原始 ID，避免将请求级 ORM 实例带入长流。"""
     events = stream_ai_service_chat(
-        user_id, resume_id, content, attachments, model_config_id, session_id, user_model_id
+        user_id,
+        resume_id,
+        content,
+        attachments,
+        model_config_id,
+        session_id,
+        user_model_id,
+        client_meta=client_meta,
     )
     return _relay_sse_events(
         events,

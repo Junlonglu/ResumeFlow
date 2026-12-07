@@ -166,6 +166,7 @@ def resume_chat_send_stream(
         payload.model_config_id,
         payload.session_id,
         payload.user_model_id,
+        payload.client_meta,
     )
 
 
@@ -196,6 +197,7 @@ def resume_chat_regenerate_stream(
         model_config_id=payload.model_config_id if payload else None,
         session_id=payload.session_id if payload else None,
         user_model_id=payload.user_model_id if payload else None,
+        client_meta=payload.client_meta if payload else None,
     )
     return _relay_sse_events(
         events,
@@ -226,6 +228,16 @@ def resume_chat_decision(
         AiChatDecisionResponse(
             assistant_message=assistant_message,
             resume_data=resume_data,
+            resume_meta=(
+                {
+                    "title": resume.title,
+                    "language": resume.language,
+                    "template_id": resume.template_id,
+                    "template_config": resume.template_config,
+                }
+                if resume_data is not None
+                else None
+            ),
             # apply 没写简历时（纯 reject / 只入库信息）resume 对象可能已过期，
             # 取它的 revision 会拿旧值；只有真的写了才回。
             revision=int(resume.revision or 0) if resume_data is not None else None,

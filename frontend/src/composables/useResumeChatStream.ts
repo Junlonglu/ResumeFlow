@@ -18,6 +18,7 @@ import {
 import { useChatStore } from "@/stores/chat"
 import { ApiError, isConflictError } from "@/api/request"
 import { errorMessage, isAbortError } from "@/utils/errorText"
+import { isJdIntentPrompt } from "@/utils/jdContext"
 import { showGlobalToast } from "@/utils/toast"
 import type { ChatMessage } from "@/types/chat"
 
@@ -38,6 +39,8 @@ export interface ResumeChatStreamOptions {
   beforeRequest: () => Promise<void>
   /** 用后端返回的最新简历刷新编辑器与撤销栈。 */
   applyResumeSnapshot: () => Promise<void>
+  /** 当前预览渲染出的页数，用于向 Agent 反馈是否超页。 */
+  currentPageCount?: () => number | undefined
   /**
    * 「应用」时带上当前简历的版本号。
    *
@@ -61,6 +64,12 @@ export interface ResumeChatStreamOptions {
   onRestoreDraft?: (content: string, attachments: AiChatAttachment[]) => void
   /** 确认/取消一条待确认修改之后的额外业务处理（JD 优化的另存弹窗等）。 */
   onDecisionApplied?: (message: ChatMessage, action: "apply" | "reject", response: any) => void
+}
+
+function buildClientMeta(pageCount?: number): { page_count: number } | undefined {
+  return typeof pageCount === "number" && Number.isFinite(pageCount) && pageCount >= 1
+    ? { page_count: Math.trunc(pageCount) }
+    : undefined
 }
 
 const IMAGE_UNSUPPORTED = "当前选择的模型不支持图片输入，请切换到支持多模态的模型后再"
@@ -324,7 +333,7 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     error.value = ""
     insufficientPointsMessage.value = ""
     const controller = beginTurn()
-    if (content.trim().startsWith("/JD匹配") || content.trim().startsWith("/JD优化")) jdOptimizeArmed.value = true
+    if (isJdIntentPrompt(content)) jdOptimizeArmed.value = true
 
     const stamp = Date.now()
     const pendingUser: ChatMessage = { id: `user-${stamp}`, role: "user", content, attachments }
@@ -343,12 +352,14 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     try {
       await options.beforeRequest()
       if (controller.signal.aborted || options.resumeId.value !== targetResumeId) return
+      const clientMeta = buildClientMeta(options.currentPageCount?.())
       const response = await sendResumeChatMessageStreamApi(targetResumeId, {
         content,
         attachments,
         model_config_id: options.modelConfigId.value,
         user_model_id: options.userModelId.value,
         session_id: sessionId,
+        ...(clientMeta ? { client_meta: clientMeta } : {}),
       }, {
         ...streamHandlers(assistantIndex, controller, (data) => {
           if (options.resumeId.value === targetResumeId) void runSettle(data)
@@ -431,7 +442,7 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     error.value = ""
     insufficientPointsMessage.value = ""
     const controller = beginTurn()
-    if (content.trim().startsWith("/JD匹配") || content.trim().startsWith("/JD优化")) jdOptimizeArmed.value = true
+    if (isJdIntentPrompt(content)) jdOptimizeArmed.value = true
     userMessage.content = content || "请结合我上传的图片分析简历。"
     userMessage.attachments = attachments
     messages.value = messages.value.slice(0, userIndex + 1)
@@ -453,12 +464,14 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     try {
       await options.beforeRequest()
       if (controller.signal.aborted || options.resumeId.value !== targetResumeId) return
+      const clientMeta = buildClientMeta(options.currentPageCount?.())
       const response = await regenerateResumeChatMessageStreamApi(targetResumeId, numericId, {
         content: content || "请结合我上传的图片分析简历。",
         attachments,
         model_config_id: options.modelConfigId.value,
         user_model_id: options.userModelId.value,
         session_id: targetSessionId,
+        ...(clientMeta ? { client_meta: clientMeta } : {}),
       }, {
         ...streamHandlers(assistantIndex, controller, (data) => {
           if (options.resumeId.value === targetResumeId) void runSettle(data)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue"
+import { computed, ref, watch } from "vue"
 import PreviewToolbar from "./PreviewToolbar.vue"
 import PdfPreviewFrame from "./PdfPreviewFrame.vue"
 import PreviewFrame from "./PreviewFrame.vue"
@@ -33,6 +33,7 @@ const emit = defineEmits<{
   "update:mode": [mode: "html" | "pdf"]
   refreshPdf: []
   fitOnePage: []
+  "page-count-change": [count: number | undefined]
 }>()
 
 const htmlPageCount = ref(1)
@@ -47,6 +48,10 @@ const currentPageCount = computed(() => {
   if (activeMode.value === "pdf") return pdfPageCount.value || undefined
   return props.html ? htmlPageCount.value : undefined
 })
+
+watch(currentPageCount, (count) => {
+  emit("page-count-change", count)
+}, { immediate: true })
 
 function handleWheel(event: WheelEvent) {
   if (!event.ctrlKey && !event.metaKey) return

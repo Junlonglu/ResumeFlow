@@ -164,6 +164,18 @@ export function argsDigest(toolName: string, args: unknown): ArgsDigest {
       fields += Object.keys(fieldBag).length;
       if (Array.isArray(entry.removed_ids)) removed += entry.removed_ids.length;
     }
+    const metaBag = asRecord(record.meta);
+    const metaKeys = Object.keys(metaBag);
+    if (metaKeys.length) {
+      sections.add("meta");
+      fields += metaKeys.length;
+    }
+    const styleBag = asRecord(record.style);
+    const styleKeys = Object.keys(styleBag);
+    if (styleKeys.length) {
+      sections.add("style");
+      fields += styleKeys.length;
+    }
     digest.sections = [...sections];
     digest.items = items;
     digest.fields = fields;
@@ -187,6 +199,15 @@ export function argsDigest(toolName: string, args: unknown): ArgsDigest {
     digest.query_chars = String(record.query ?? "").trim().length;
     if (toolName === "search_library" && record.kind) digest.kind = String(record.kind).slice(0, 20);
     const count = Number(record.limit ?? record.count);
+    if (Number.isFinite(count)) digest.count = count;
+    return digest;
+  }
+
+  if (toolName === "inspect_resumes") {
+    const action = String(record.action ?? "").trim();
+    if (action) digest.kind = action.slice(0, 24);
+    if (record.query !== undefined) digest.query_chars = String(record.query ?? "").trim().length;
+    const count = Number(record.limit);
     if (Number.isFinite(count)) digest.count = count;
     return digest;
   }
@@ -248,7 +269,15 @@ function hasNonEmptyItemContent(items: unknown[]): boolean {
 function inferUpdateResumePath(args: unknown, reason: string, code: ToolReasonCode): string | null {
   const record = asRecord(args);
   const changes = Array.isArray(record.changes) ? record.changes : [];
-  if (!changes.length) return "changes";
+  if (reason.includes("template_config")) return "style.template_config";
+  if (reason.includes("模板 ID") || reason.includes("template_id")) return "style.template_id";
+  if (reason.includes("简历标题")) return "meta.title";
+  if (reason.includes("简历语言")) return "meta.language";
+  if (!changes.length) {
+    if (Object.keys(asRecord(record.style)).length) return "style";
+    if (Object.keys(asRecord(record.meta)).length) return "meta";
+    return "changes";
+  }
 
   if (code === "unknown_field") {
     const idxMatch = reason.match(/第\s*(\d+)\s*条记录/);

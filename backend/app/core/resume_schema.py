@@ -448,9 +448,23 @@ def _normalize_custom_section(item: Any) -> dict[str, Any]:
         "preset_type": _clean_text(item.get("preset_type"), 40),
     }
     raw_items = item.get("items")
-    result["items"] = [
-        _normalize_custom_item(entry) for entry in (raw_items if isinstance(raw_items, list) else []) if isinstance(entry, dict)
-    ]
+    cleaned_items: list[dict[str, Any]] = []
+    used_item_ids: set[str] = set()
+    for index, entry in enumerate(raw_items if isinstance(raw_items, list) else []):
+        if not isinstance(entry, dict):
+            continue
+        normalized_entry = _normalize_custom_item(entry)
+        item_id = str(normalized_entry.get("id") or "").strip()
+        if not item_id or item_id in used_item_ids:
+            n = index + 1
+            item_id = f"citem_{n}"
+            while item_id in used_item_ids:
+                n += 1
+                item_id = f"citem_{n}"
+        normalized_entry["id"] = item_id
+        used_item_ids.add(item_id)
+        cleaned_items.append(normalized_entry)
+    result["items"] = cleaned_items
     for key, value in item.items():
         if key not in result:
             result[key] = value
@@ -491,6 +505,8 @@ def normalize_resume_document(
     条目的稳定 id、按字段表清洗文本与数组。未知字段原样保留，避免升级吞数据。
     """
     source = deepcopy(data or {})
+    # `_meta` 仅用于 AI 待确认提案暂存标题/语言/模板样式，落库简历正文时必须剥离。
+    source.pop("_meta", None)
     # 先补自定义模块的 id：normalize_resume_data 依赖 custom id 计算 section_order，
     # 缺 id 的模块会被排到顺序之外（等于凭空隐藏）。
     raw_custom = source.get("custom_sections")
@@ -579,14 +595,24 @@ def schema_compact() -> str:
     lines: list[str] = []
     for key in SECTION_ORDER:
         spec = SECTIONS[key]
-        if key == "custom_sections":
-            keys = ["id", "title", "preset_type", "items"] + [field.key for field in CUSTOM_ITEM_FIELDS]
+        if key == "basics":
+            keys = [field.key for field in spec.fields] + ["field_config", "custom_fields"]
+        elif key == "custom_sections":
+            keys = [
+                "id",
+                "title",
+                "preset_type",
+                "items(id, title/subtitle/start_date/end_date/description/highlights/tech_stack; "
+                "internships:company/position; certifications:name/issuer/date/credential_id/url; "
+                "languages:name/level/score; competitions:name/award/date/role; "
+                "campus|social_practice:organization/role; publications:title/publisher/date)",
+            ]
         else:
             keys = [field.key for field in spec.fields]
             if spec.kind == "list":
                 keys = ["id"] + keys
         lines.append(f"{key}: " + ", ".join(keys))
-    lines.append("layout: section_order, hidden_sections, section_titles, field_labels")
+    lines.append("layout: section_order, hidden_sections, section_titles, field_labels, skills_options")
     return "\n".join(lines)
 
 
@@ -616,7 +642,7 @@ def schema_prompt() -> str:
         lines.append(prefix + ", " + "，".join(_field_line(field) for field in spec.fields))
     lines.extend(
         [
-            "- layout（对象）: section_order / hidden_sections / section_titles，只由界面维护，不要手改。",
+            "- layout（对象）: section_order / hidden_sections / section_titles / field_labels / skills_options，可按需调整模块顺序、显隐、标题与技能展示方式。",
             "规则：",
             "1. 日期统一写成 \"YYYY.MM\"（未知留空），不要写自然语言时间。",
             "2. highlights / keywords 是字符串数组，一条一个要点，不要塞进 description。",

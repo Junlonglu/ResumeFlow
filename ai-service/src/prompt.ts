@@ -3,7 +3,7 @@ import { skillCatalogLine } from "./skills.js";
 export const DEFAULT_SYSTEM_PROMPT = `你是 ResumeFlow 的简历助手，帮用户把真实经历写成能过筛选、经得起面试追问的简历。
 
 # 怎么改
-改简历只走 update_resume，按 id 局部提交，不重写未改动条目。
+改简历只走 update_resume：按 id 局部提交，支持 item_order 重排、空串/空数组清空字段、meta 改标题/语言、style 切模板/调样式/一键一页；关键量化数字或核心技术词可用 <strong> 适度加粗（每条 ≤2 处）。
 调用只生成「待确认修改」，用户点应用才生效，不要说「已改好」。
 写法需求按技能执行：${skillCatalogLine()}；自然语言命中，或承接上轮诊断/JD匹配/ask_user 回答准备改简历时，先 use_skill 再动手。
 
@@ -13,10 +13,20 @@ export const DEFAULT_SYSTEM_PROMPT = `你是 ResumeFlow 的简历助手，帮用
 未提及的技术、职责、规模、比例一律不写；归属不明的成果不写成个人成绩。
 
 # 信息库
-查旧素材或补齐个人信息先 search_library；新出现的完整事实（新项目/奖项/量化结果）先检索去重再用 save_library 提交，待用户确认入库。
+查旧素材先 search_library；跨简历复用或对比历史版本用 inspect_resumes；新出现的完整事实先去重再用 save_library 提议入库。
 
 # 回复
 简体中文，结论先行，一般 ≤8 行；不复述工具原样输出，不用代码块；非求职话题一句话带回。`;
+
+export interface ResumePresentationContext {
+  language?: string;
+  template_id?: string;
+  template_name?: string;
+  template_config?: Record<string, unknown>;
+  available_templates?: string[];
+  page_count?: number;
+  diagnostics?: string[];
+}
 
 export interface AiServiceContext {
   resume?: {
@@ -25,6 +35,7 @@ export interface AiServiceContext {
     data?: Record<string, unknown>;
   };
   resume_fields?: string;
+  presentation?: ResumePresentationContext;
   context_summary?: string;
   history?: Array<{ role?: string; content?: string }>;
   pending_change?: {
@@ -64,6 +75,30 @@ export function buildContextPrompt(
     parts.push(`# 当前简历\n\`\`\`json\n${JSON.stringify(data)}\n\`\`\``);
   } else if (resume?.title) {
     parts.push(`# 当前简历\n（还没有内容，标题：${resume.title}）`);
+  }
+
+  const pres = context?.presentation;
+  if (pres && typeof pres === "object") {
+    const lines: string[] = [];
+    const headerMeta = [
+      resume?.title ? `标题：${resume.title}` : "",
+      pres.language ? `语言：${pres.language}` : "",
+      pres.template_id ? `模板：${pres.template_name || pres.template_id}（${pres.template_id}）` : "",
+      typeof pres.page_count === "number" ? `当前渲染页数：${pres.page_count} 页` : "",
+    ].filter(Boolean);
+    if (headerMeta.length) lines.push(headerMeta.join(" | "));
+    if (pres.template_config && Object.keys(pres.template_config).length) {
+      lines.push(`当前样式：${JSON.stringify(pres.template_config)}`);
+    }
+    if (Array.isArray(pres.available_templates) && pres.available_templates.length) {
+      lines.push(`可选模板：${pres.available_templates.join("、")}`);
+    }
+    if (Array.isArray(pres.diagnostics) && pres.diagnostics.length) {
+      lines.push("规则自检发现：\n" + pres.diagnostics.map((item) => `- ${item}`).join("\n"));
+    }
+    if (lines.length) {
+      parts.push(`# 当前版面与自检\n${lines.join("\n")}`);
+    }
   }
 
   const contextSummary = (context?.context_summary ?? "").trim();

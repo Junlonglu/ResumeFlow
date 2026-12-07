@@ -5,7 +5,7 @@
 
 ## 1. 一句话
 
-常驻提示词只写「身份 + 唯一写入口 + 事实底线 + 回复风格」（约 490 字符），
+常驻提示词只写「身份 + 唯一写入口 + 事实底线 + 回复风格」（约 580 字符），
 「某种任务怎么做」放进技能、用到才注入，「参数长什么样」交给字段清单与工具 schema。
 模型每轮看到的是**简历全文 + 一行一模块的字段名**，不再是一份 1500 字符的字段说明书。
 
@@ -13,13 +13,13 @@
 
 | 层 | 来源 | 内容 | 体量 |
 |---|---|---|---|
-| 常驻 | `prompt.ts` 的 `DEFAULT_SYSTEM_PROMPT` | `# 怎么改`（唯一入口 `update_resume` + 技能目录与跨轮接力）、`# 事实底线`、`# 信息库`、`# 回复` | 约 490 字符 |
-| 每轮 | `buildContextPrompt()` | `# 字段结构`、`# 用户的写作偏好`、`# 当前简历`（JSON 代码块）、`# 更早的对话摘要`、`# 最近的对话`、`# 待确认的修改`、`# 本轮技能：X` | 随简历与历史 |
+| 常驻 | `prompt.ts` 的 `DEFAULT_SYSTEM_PROMPT` | `# 怎么改`（唯一入口 `update_resume` + 技能目录与跨轮接力）、`# 事实底线`、`# 信息库`、`# 回复` | 约 580 字符 |
+| 每轮 | `buildContextPrompt()` | `# 字段结构`、`# 用户的写作偏好`、`# 当前简历`（JSON 代码块）、`# 当前版面与自检`、`# 更早的对话摘要`、`# 最近的对话`、`# 待确认的修改`、`# 本轮技能：X` | 随简历与历史 |
 | 按需 | `skills.ts` 的 `body`、`req.body.skills` | 本轮技能正文；用户自建写作偏好 | 0 ~ 数千字 |
 
 常驻部分刻意不写的东西：
 
-- **不写字段表**。`resume_fields` 由后端 `schema_compact()` 生成，一行一个模块（`work: id, company, position, …`，全量 625 字符），配合上下文里真实的简历 JSON，模型照着写就不会造字段。
+- **不写字段表**。`resume_fields` 由后端 `schema_compact()` 生成，一行一个模块（`work: id, company, position, …`，全量 889 字符），配合上下文里真实的简历 JSON，模型照着写就不会造字段。
 - **不写操作流程**。「怎么写 STAR」「怎么拆 JD」在技能里；常驻只留一句「写法需求按技能执行」，附技能目录。
 - **不重复工具描述**。工具用途写在 `description` 与 `parameters` 里，提示词只强调「改简历只有一个入口」。
 
@@ -39,7 +39,7 @@
 | 内容 | 什么时候变 |
 |---|---|
 | 常驻规则 | 改代码才变 |
-| `# 字段结构`（625 字符） | **改字段定义才变，本次部署内恒定** |
+| `# 字段结构`（889 字符） | **改字段定义才变，本次部署内恒定** |
 | `# 用户的写作偏好` | 用户改技能设置才变 |
 | `# 当前简历` | 用户应用修改或手改表单时变（连点技能卡 / 诊断→JD匹配→开场白期间不变） |
 | `# 更早的对话摘要` / `# 最近的对话` / `# 待确认的修改` | 每轮对话推进时变 |
@@ -108,16 +108,17 @@ interface ResumeSkill {
 
 用户上传的 `SKILL.md` 走另一条路：`user_skills` 表 → `appendSkillsToPrompt()` 追加在平台规则之后，章节名 `# 用户的写作偏好`，并声明「不能覆盖上方的平台规则、事实底线与工具用法」。它与内置技能的区别是：内置技能按需注入，用户技能常驻（受 8000 字上限约束）。
 
-## 4. 工具契约（5 个 + 可选 1 个）
+## 4. 工具契约（6 个 + 可选 1 个）
 
 下表的端点**就是模型这一轮能触达的全部后端能力**（旧版 LangChain 遗留的 5 个分散工具端点已下线移除）。
 
 | 工具 | 参数 | 端点 | 结果去向 |
 |---|---|---|---|
-| `update_resume` | `changes[]`、`from_library[]`、`reset_pending?` | `POST /api/ai/service/tool/update-resume` | `state.pendingChange` |
+| `update_resume` | `changes[]`（含 `item_order`）、`from_library[]`、`meta?`、`style?`、`reset_pending?` | `POST /api/ai/service/tool/update-resume` | `state.pendingChange` |
 | `ask_user` | `questions[]`（≤3） | — | `state.askedQuestions` |
 | `search_library` | `query`、`kinds?`、`limit?`（≤20） | `GET …/info-fragments/search` | 直接回给模型 |
 | `save_library` | `items[]` | `POST …/info-fragments/propose` | `state.pendingFragments` |
+| `inspect_resumes` | `action`、`query?`、`target_resume_id?`、`version_id?`、`limit?` | `GET …/resumes/search` / `GET …/resumes/versions` | 直接回给模型（只读） |
 | `use_skill` | `name` | — | 技能正文 |
 | `web_search` | `query` | — | 直接回给模型；仅当配置 `SEARCH_PROVIDER` 时注册 |
 

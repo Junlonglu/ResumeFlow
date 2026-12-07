@@ -101,7 +101,13 @@ export function useResumePreview(options: ResumePreviewOptions) {
   const pendingReviewSections = computed(() => {
     const message = pendingReviewMessage.value
     if (!message?.optimized_resume_data || !resumeStore.resumeData) return []
-    return diffResume(resumeStore.resumeData, message.optimized_resume_data)
+    const cur = resumeStore.currentResume
+    return diffResume(resumeStore.resumeData, message.optimized_resume_data, cur ? {
+      title: cur.title,
+      language: cur.language,
+      template_id: cur.template_id,
+      template_config: cur.template_config as unknown as Record<string, unknown>,
+    } : undefined)
   })
 
   const pendingReviewChangeCount = computed(() =>

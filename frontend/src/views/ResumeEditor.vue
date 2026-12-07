@@ -43,6 +43,7 @@ import { useResumePreview } from "@/composables/useResumePreview"
 import { useEditorPanelLayout } from "@/composables/useEditorPanelLayout"
 import { CONFLICT_GUARD_MESSAGE, useResumeAutoSave } from "@/composables/useResumeAutoSave"
 import { buildSelectedResumeData, diffResume } from "@/utils/aiDiff"
+import { hasJdMatchContext } from "@/utils/jdContext"
 import { resolveInfoLibraryKind } from "@/lib/infoLibraryMap"
 
 const props = withDefaults(defineProps<{ resumeId?: number }>(), { resumeId: 0 })
@@ -246,6 +247,8 @@ const saveAsLoading = ref(false)
 const saveAsRequestId = ref("")
 const saveAsDraftData = ref<Record<string, any> | null>(null)
 const jdOptimizedMessageId = ref<number | null>(null)
+/** 右侧 A4 预览实时上报的页数，随对话作为只读 client_meta 传给 Agent。 */
+const previewPageCount = ref<number | undefined>(undefined)
 // 模型选择与能力加载跟首页共用一份（composables/useChatModels.ts），绑定名保持原样。
 const {
   loaded: aiCapabilityLoaded,
@@ -394,6 +397,7 @@ const {
   },
   // 主按钮「应用」不传 mergedResumeData，交由后端按 base_revision + base_resume_data
   // 执行三方 rebase 后写入（保住用户期间手改的字段）；审阅台逐条勾选仍显式传 merged。
+  currentPageCount: () => previewPageCount.value,
   currentRevision: () => resumeStore.currentResume?.revision,
   onRevisionConflict: async () => {
     if (!resumeStore.currentResume) return
@@ -488,21 +492,15 @@ const pendingIsJdMatch = computed(() => {
   if (!target?.optimized_resume_data) return false
   if (jdOptimizedMessageId.value !== null && Number(target.id) === jdOptimizedMessageId.value) return true
   const idx = chatMessages.value.findIndex((item) => item.id === target.id)
-  for (let i = idx - 1; i >= 0; i--) {
-    const prev = chatMessages.value[i]
-    if (prev.role === "user") {
-      const text = (prev.content || "").trim()
-      return text.startsWith("/JD匹配") || text.startsWith("/JD优化")
-    }
-  }
-  return false
+  return hasJdMatchContext(chatMessages.value, idx)
 })
 
 function openSaveAsWithSnapshot(snapshot: Record<string, any> | null) {
   if (!snapshot) return
   saveAsDraftData.value = snapshot
   saveAsRequestId.value = ""
-  saveAsTitle.value = `${resumeStore.currentResume?.title || "简历"} · JD匹配`
+  const suggestedTitle = typeof snapshot._meta?.title === "string" && snapshot._meta.title.trim() ? snapshot._meta.title.trim() : ""
+  saveAsTitle.value = suggestedTitle || `${resumeStore.currentResume?.title || "简历"} · JD匹配`
   saveAsDialogOpen.value = true
 }
 
@@ -514,7 +512,13 @@ function openSaveAsFromChat(message: { optimized_resume_data?: any }) {
   const current = resumeStore.resumeData
   const optimized = message?.optimized_resume_data
   if (!current || !optimized) return
-  const sections = diffResume(current, optimized)
+  const cur = resumeStore.currentResume
+  const sections = diffResume(current, optimized, cur ? {
+    title: cur.title,
+    language: cur.language,
+    template_id: cur.template_id,
+    template_config: cur.template_config as unknown as Record<string, unknown>,
+  } : undefined)
   const allIds = sections.flatMap((section) => section.changes.map((change) => change.id))
   const merged = buildSelectedResumeData(current, optimized, allIds, sections)
   openSaveAsWithSnapshot(merged)
@@ -820,12 +824,20 @@ async function confirmSaveAsNewResume(title: string) {
     })) as ResumeItem
     const current = resumeStore.currentResume
     if (saveAsDraftData.value && current) {
+      const { _meta: draftMeta, ...cleanDraftData } = saveAsDraftData.value
+      const nextTemplateId = (typeof draftMeta?.template_id === "string" && draftMeta.template_id.trim()) || current.template_config.template_id
+      const nextConfig = {
+        ...current.template_config,
+        ...(draftMeta?.template_config && typeof draftMeta.template_config === "object" ? draftMeta.template_config : {}),
+        template_id: nextTemplateId,
+      }
+      const nextLanguage = (typeof draftMeta?.language === "string" && draftMeta.language.trim()) || current.language
       await updateResumeApi(created.id, {
         title,
-        language: current.language,
-        template_id: current.template_config.template_id,
-        template_config: current.template_config,
-        resume_data: saveAsDraftData.value as any,
+        language: nextLanguage,
+        template_id: nextTemplateId,
+        template_config: nextConfig,
+        resume_data: cleanDraftData as any,
       })
     }
     saveAsRequestId.value = ""
@@ -1098,6 +1110,7 @@ async function sendInitialPrompt() {
             @update:mode="setPreviewMode"
             @refresh-pdf="refreshPreviewPdf(true)"
             @fit-one-page="fitOnePageLayout"
+            @page-count-change="previewPageCount = $event"
           />
           <div v-if="(previewMode === 'html' && previewRefreshing) || (previewMode === 'pdf' && pdfPreviewLoading && resumeStore.previewPdfBlob)" class="pointer-events-none absolute right-5 top-16 rounded-md border border-zinc-200/80 bg-white px-2.5 py-1 text-xs font-medium text-zinc-500">
             {{ previewMode === "pdf" ? "精确 PDF 更新中" : "预览更新中" }}

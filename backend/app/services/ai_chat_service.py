@@ -27,6 +27,7 @@ from app.services.ai.token_usage import estimate_tokens
 from app.services.ai_task_service import append_trace_feedback
 from app.services.ai_chat.changes import (
     _claim_pending_message,
+    attach_base_meta,
     effective_pending_snapshot,
     extract_pending_draft_diff,
     merge_pending_info_fragments,
@@ -36,6 +37,7 @@ from app.services.ai_chat.changes import (
     tool_issue_category,
     validate_propose_change,
 )
+from app.services.ai_chat.diagnostics import build_resume_presentation_context
 from app.services.ai_chat.common import (
     ACTION_APPLIED,
     ACTION_APPLYING,
@@ -243,13 +245,17 @@ def _save_assistant_message(
                     final_resume_data = effective_prev
                     final_suggestions = effective_suggestions
                     final_base_revision = getattr(current_resume, "revision", None)
-                    final_base_resume_data = deepcopy(current_resume.resume_data or {})
+                    final_base_resume_data = attach_base_meta(
+                        current_resume.resume_data, current_resume, when_meta_present=effective_prev
+                    )
 
         if final_resume_data is not None:
             if final_base_resume_data is None:
                 # 兜底（无工具透传基线的直调场景）：保证版本号与底稿来自同一份 current_resume，绝不跨版本混配。
                 final_base_revision = getattr(current_resume, "revision", None)
-                final_base_resume_data = deepcopy(current_resume.resume_data or {})
+                final_base_resume_data = attach_base_meta(
+                    current_resume.resume_data, current_resume, when_meta_present=final_resume_data
+                )
             elif final_base_revision is None:
                 final_base_revision = getattr(current_resume, "revision", None)
 
@@ -307,6 +313,7 @@ def build_ai_service_context(
     context_window: int | None = None,
     base_tokens: int | None = None,
     budget: CompactionBudget | None = None,
+    client_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the context block injected into the AI service prompt.
 
@@ -379,6 +386,7 @@ def build_ai_service_context(
         "history": select_context_history(history, effective_budget),
         # 字段清单（一行一个模块）由 core/resume_schema.py 单一维护，比整份契约省一个数量级。
         "resume_fields": schema_compact(),
+        "presentation": build_resume_presentation_context(resume, client_meta),
         "pending_change": pending_payload,
     }
 
@@ -478,6 +486,7 @@ async def _stream_ai_service_reply(
     skills: list[dict[str, str]] | None = None,
     trigger: str = "free_text",
     restored_message_id: int | None = None,
+    client_meta: dict[str, Any] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """代理单轮对话流并在 result 事件时落库助手消息（发送与重新生成共用）。"""
     context_limit = resolve_context_message_limit(model_config)
@@ -530,6 +539,7 @@ async def _stream_ai_service_reply(
         before_id=turn_id,
         session_id=session.id,
         budget=budget,
+        client_meta=client_meta,
     )
     text_parts: list[str] = []
     # 转发前按归属再收一次，防止历史消息残留未校验的 object_name。
@@ -717,6 +727,7 @@ async def stream_ai_service_chat(
     session_id: int | None = None,
     user_model_id: int | None = None,
     *,
+    client_meta: dict[str, Any] | None = None,
     db_factory: Callable[[], Session] = SessionLocal,
 ) -> AsyncIterator[dict[str, Any]]:
     """Stream a chat turn backed by the Node AI service."""
@@ -725,7 +736,7 @@ async def stream_ai_service_chat(
         resume,
         db_factory,
         lambda db, u, r: _stream_chat_turn(
-            db, u, r, content, attachments, model_config_id, session_id, user_model_id
+            db, u, r, content, attachments, model_config_id, session_id, user_model_id, client_meta=client_meta
         ),
     ):
         yield event
@@ -740,6 +751,8 @@ async def _stream_chat_turn(
     model_config_id: int | None = None,
     session_id: int | None = None,
     user_model_id: int | None = None,
+    *,
+    client_meta: dict[str, Any] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     message = (content or "").strip()
     if not message:
@@ -780,7 +793,7 @@ async def _stream_chat_turn(
     db.refresh(user_message)
 
     async for event in _stream_ai_service_reply(
-        db, user, resume, session, user_message, model_config, model_override, skills
+        db, user, resume, session, user_message, model_config, model_override, skills, client_meta=client_meta
     ):
         yield event
 
@@ -795,6 +808,7 @@ async def stream_ai_service_regenerate(
     session_id: int | None = None,
     user_model_id: int | None = None,
     *,
+    client_meta: dict[str, Any] | None = None,
     db_factory: Callable[[], Session] = SessionLocal,
 ) -> AsyncIterator[dict[str, Any]]:
     """Regenerate the reply to a user message via the Node AI service (ticket 09)."""
@@ -803,7 +817,16 @@ async def stream_ai_service_regenerate(
         resume,
         db_factory,
         lambda db, u, r: _regenerate_turn(
-            db, u, r, message_id, override_content, override_attachments, model_config_id, session_id, user_model_id
+            db,
+            u,
+            r,
+            message_id,
+            override_content,
+            override_attachments,
+            model_config_id,
+            session_id,
+            user_model_id,
+            client_meta=client_meta,
         ),
     ):
         yield event
@@ -819,6 +842,8 @@ async def _regenerate_turn(
     model_config_id: int | None = None,
     session_id: int | None = None,
     user_model_id: int | None = None,
+    *,
+    client_meta: dict[str, Any] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     user_message = db.get(AiChatMessage, message_id)
     if (
@@ -970,6 +995,7 @@ async def _regenerate_turn(
         skills,
         trigger="regenerate",
         restored_message_id=restored_message_id,
+        client_meta=client_meta,
     ):
         yield event
 

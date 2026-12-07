@@ -96,7 +96,24 @@ export function reviewFieldRows(payload: unknown, fallbackLabel = "内容"): Rev
 function rowValue(row: ReviewFieldRow, text: string) {
   if (text === row.text) return row.raw
   if (row.kind === "tags") return splitTags(text)
-  if (Array.isArray(row.raw)) return text.split("\n").map((item) => item.trim()).filter(Boolean)
+  if (Array.isArray(row.raw)) {
+    const rawItems = row.raw
+    const nextLines = text.split("\n").map((item) => item.trim()).filter(Boolean)
+    // 逐行保留未改动的原始富文本（如带 <strong> 加粗的亮点），只替换用户真正改过的行。
+    const rawByPlain = new Map<string, unknown[]>()
+    for (const item of rawItems) {
+      const key = plainTextOf(item)
+      if (!key) continue
+      const bucket = rawByPlain.get(key) || []
+      bucket.push(item)
+      rawByPlain.set(key, bucket)
+    }
+    return nextLines.map((line) => {
+      const bucket = rawByPlain.get(line)
+      if (bucket && bucket.length > 0) return bucket.shift()
+      return line
+    })
+  }
   return text
 }
 

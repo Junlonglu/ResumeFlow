@@ -41,7 +41,7 @@ resume_data (JSON) ◀───┼─ AI 写回 resolve_chat_change(apply)
 ```
 
 - 六个列表模块（`education` / `skills` / `work` / `projects` / `awards` / `custom_sections`）的条目都有稳定 `id`，AI 的增量更新按 id 定位，避免整段覆盖。
-- `layout` 只由界面维护（顺序、显隐、标题文案），Agent 的契约里明确「不要手改」。
+- `layout` 控制模块顺序、显隐、标题文案、字段显示名与技能展示方式；Agent 可通过 `update_resume` 提议修改，均需用户确认后生效。
 - `custom_sections` 承载证书、语言、竞赛、培训、论文、志愿、实习等「非标准模块」，用 `preset_type` 标记类型，渲染与导入都靠它匹配。
 
 ## 3. 模块字段表
@@ -87,7 +87,7 @@ Agent 每轮拿到两样东西，都不需要它自己推断字段：
 basics: name, title, phone, email, location, …
 work: id, company, position, start_date, end_date, description, highlights
 projects: id, name, role, …
-layout: section_order, hidden_sections, section_titles, field_labels
+layout: section_order, hidden_sections, section_titles, field_labels, skills_options
 ```
 
 `prompt.ts` 把它拼成 `# 字段结构` 一节（排在简历 JSON 之前，稳定内容先入缓存），并说明「新增条目只用这些字段名，结构照简历 JSON 写」。条目 id 的规则在第 3 条。

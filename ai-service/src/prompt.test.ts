@@ -177,4 +177,23 @@ describe("buildContextPrompt", () => {
     assert.match(promptWithHugeDiff, /暂存改动范围较大，详见上方摘要/);
     assert.doesNotMatch(promptWithHugeDiff, /A{100}/);
   });
+
+  it("renders presentation context (template, page count and deterministic diagnostics) after the resume", () => {
+    const prompt = buildContextPrompt(DEFAULT_SYSTEM_PROMPT, {
+      resume: { id: 1, title: "后端简历", data: { basics: { name: "张三" } } },
+      presentation: {
+        language: "zh-CN",
+        template_id: "tech",
+        template_name: "技术岗位",
+        page_count: 2,
+        template_config: { line_height: 1.5, body_font_size: 13 },
+        available_templates: ["tech(技术岗位/技术)", "compact_matrix(紧凑矩阵/ATS)"],
+        diagnostics: ["版面已超出 1 页（当前渲染为 2 页）"],
+      },
+    });
+    assert.ok(prompt.indexOf("# 当前简历") < prompt.indexOf("# 当前版面与自检"));
+    assert.match(prompt, /当前渲染页数：2 页/);
+    assert.match(prompt, /紧凑矩阵/);
+    assert.match(prompt, /规则自检发现/);
+  });
 });

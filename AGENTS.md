@@ -148,7 +148,7 @@ npm test           # Node 内置测试套件
 | 要改什么 | 先读 | 关键约束 |
 | --- | --- | --- |
 | 整体架构、模块边界、API 总表 | `docs/PROJECT-OVERVIEW.md` | 架构与功能的单一事实源；连 §11 开发约束与 §12 技术债一起看 |
-| AI 对话链路、提示词、技能、工具 | `docs/ai/resume-agent.md` → `docs/ai/ai-call-flows.md` | 工具白名单为 5 个常驻 + 1 个可选（`web_search`），加工具需同时改 ai-service 与 Python 校验端点 |
+| AI 对话链路、提示词、技能、工具 | `docs/ai/resume-agent.md` → `docs/ai/ai-call-flows.md` | 工具白名单为 6 个常驻 + 1 个可选（`web_search`），加工具需同时改 ai-service 与 Python 校验端点 |
 | 待确认变更（pending-change） | `docs/ai/ai-chat-pending-change.md` | apply/reject 决策流跨前后端，改动要两端同步 |
 | Agent 轨迹 | `docs/ai/ai-trajectory.md` | P0 已落地，P1/P2 待定 |
 | 用轨迹做改进（RSI）、评测集设计 | `docs/ai/rsi-plan.md` | 七阶段落点与"不做什么"都在里面；改动前先看 §5 评估纪律 |

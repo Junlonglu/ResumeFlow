@@ -33,6 +33,18 @@ export interface ResumeChange {
   items?: unknown[];
   fields?: unknown;
   removed_ids?: string[];
+  item_order?: string[];
+}
+
+export interface ResumeMetaUpdate {
+  title?: string;
+  language?: "zh-CN" | "en" | "en-US";
+}
+
+export interface ResumeStyleUpdate {
+  template_id?: string;
+  template_config?: object;
+  fit_one_page?: boolean;
 }
 
 interface ToolResult {
@@ -51,21 +63,27 @@ function jsonOrText(body: string, contentType: string | null): unknown {
   return null;
 }
 
-export function toUpdates(changes: ResumeChange[]): Array<{ section: string; proposed: unknown; removed_ids?: string[] }> {
-  const updates: Array<{ section: string; proposed: unknown; removed_ids?: string[] }> = [];
+export function toUpdates(
+  changes: ResumeChange[],
+): Array<{ section: string; proposed: unknown; removed_ids?: string[]; item_order?: string[] }> {
+  const updates: Array<{ section: string; proposed: unknown; removed_ids?: string[]; item_order?: string[] }> = [];
   for (const change of changes) {
     const section = String((change as { section?: unknown })?.section ?? "").trim();
     if (!section) continue;
     const proposed = change.items ?? change.fields;
     const removed = Array.isArray(change.removed_ids) ? change.removed_ids.filter(Boolean) : [];
+    const itemOrder = Array.isArray(change.item_order)
+      ? change.item_order.map((item) => String(item ?? "").trim()).filter(Boolean)
+      : [];
     const hasProposed = Array.isArray(proposed)
       ? proposed.length > 0
       : Boolean(proposed && typeof proposed === "object" && Object.keys(proposed).length);
-    if (!hasProposed && !removed.length) continue;
+    if (!hasProposed && !removed.length && !itemOrder.length) continue;
     updates.push({
       section,
       proposed: proposed ?? [],
       ...(removed.length ? { removed_ids: removed } : {}),
+      ...(itemOrder.length ? { item_order: itemOrder } : {}),
     });
   }
   return updates;
@@ -99,8 +117,10 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
     name: "update_resume",
     label: "修改简历",
     description:
-      "把改动写进简历。changes 里每项声明一个模块：列表模块用 items（带 id 是改，不带是新增）与 removed_ids，" +
-      "对象模块（basics/summary/layout）用 fields；也可以只给 from_library 把信息库条目导入简历。" +
+      "把改动写进简历。changes 里每项声明一个模块：列表模块用 items（带 id 是改，不带是新增）、removed_ids（删除）与 item_order（按 id 重排条目顺序），" +
+      "custom_sections 修改已有模块时内层 items 也支持按子条目 id 增量修改、removed_item_ids 删除与 item_order 重排；" +
+      "对象模块（basics/summary/layout）用 fields（支持传空串 \"\" 或空数组 [] 显式清空字段；basics.field_config 按字段合并 row/order；layout 支持调整 section_order/hidden_sections/section_titles/field_labels/skills_options）；" +
+      "也可以传 from_library 导入信息库、meta 修改简历标题或语言、style 切换模板/调排版样式/开启 fit_one_page 压回一页。" +
       "系统会自动在未确认暂存上按 id 叠加并生成待确认修改（用户明确要求放弃前轮改动时传 reset_pending: true），用户点应用后才写入。",
     parameters: Type.Object({
       changes: Type.Optional(
@@ -127,9 +147,12 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
                 }),
               ),
               fields: Type.Optional(
-                Type.Object({}, { additionalProperties: true, description: "对象模块的字段级修改" }),
+                Type.Object({}, { additionalProperties: true, description: "对象模块的字段级修改（传空串或空数组可清空）" }),
               ),
               removed_ids: Type.Optional(Type.Array(Type.String(), { description: "要删除的条目 id" })),
+              item_order: Type.Optional(
+                Type.Array(Type.String(), { description: "列表模块内条目的新顺序（按条目 id 排列）" }),
+              ),
             },
             { additionalProperties: false },
           ),
@@ -140,6 +163,33 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
           description: "信息库条目 id（来自 search_library），按 id 导入对应模块",
         }),
       ),
+      meta: Type.Optional(
+        Type.Object(
+          {
+            title: Type.Optional(Type.String({ description: "新的简历标题（≤100字）" })),
+            language: Type.Optional(
+              Type.Union([Type.Literal("zh-CN"), Type.Literal("en"), Type.Literal("en-US")], {
+                description: "简历语言：zh-CN 或 en",
+              }),
+            ),
+          },
+          { additionalProperties: false, description: "修改简历标题或语言" },
+        ),
+      ),
+      style: Type.Optional(
+        Type.Object(
+          {
+            template_id: Type.Optional(Type.String({ description: "切换简历模板 id（见当前版面上下文里的可选模板）" })),
+            template_config: Type.Optional(
+              Type.Object({}, { additionalProperties: true, description: "局部样式调整：font_family/theme_color/body_font_size/line_height/page_margin_*/section_margin_*/show_avatar/avatar_position 等" }),
+            ),
+            fit_one_page: Type.Optional(
+              Type.Boolean({ description: "传 true 自动收紧字号、行高与页边距以适配一页" }),
+            ),
+          },
+          { additionalProperties: false, description: "调整简历模板或排版样式" },
+        ),
+      ),
       reset_pending: Type.Optional(
         Type.Boolean({
           description: "默认 false（自动叠加上一轮未应用的暂存修改）；仅当用户明确要求放弃前轮待确认改动时传 true",
@@ -148,18 +198,28 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
     }),
     async execute(
       _toolCallId,
-      params: { changes?: ResumeChange[]; from_library?: Array<number | string>; reset_pending?: boolean },
+      params: {
+        changes?: ResumeChange[];
+        from_library?: Array<number | string>;
+        meta?: ResumeMetaUpdate;
+        style?: ResumeStyleUpdate;
+        reset_pending?: boolean;
+      },
       signal,
     ): Promise<ToolResult> {
       const updates = toUpdates(Array.isArray(params?.changes) ? params.changes : []);
       const fromLibrary = normalizeFragmentIds(params?.from_library);
+      const meta =
+        params?.meta && typeof params.meta === "object" && Object.keys(params.meta).length ? params.meta : undefined;
+      const style =
+        params?.style && typeof params.style === "object" && Object.keys(params.style).length ? params.style : undefined;
       const resetPending = params?.reset_pending === true;
-      if (!updates.length && !fromLibrary.length) {
+      if (!updates.length && !fromLibrary.length && !meta && !style) {
         return {
           content: [
             {
               type: "text",
-              text: "没有需要写入的内容。请说明改哪个模块、哪些条目或字段；从信息库导入则传 from_library。",
+              text: "没有需要写入的内容。请说明改哪个模块、哪些条目或字段；从信息库导入传 from_library，改标题/语言传 meta，调模板/样式传 style。",
             },
           ],
           details: {
@@ -204,6 +264,8 @@ export function createUpdateResumeTool(deps: ResumeToolsDeps): ToolDefinition {
             session_id: deps.sessionId,
             updates,
             from_library: fromLibrary,
+            ...(meta ? { meta } : {}),
+            ...(style ? { style } : {}),
             ...(effectiveReset ? { reset_pending: true } : {}),
             // 本轮已有待确认快照且本次未要求重置时带上它及起算基线：同轮第二次改动叠在第一次上面，
             // 且期间若用户手改保存，后端可凭 origin_* 先 rebase 再叠加（RF-019）。

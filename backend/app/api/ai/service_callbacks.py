@@ -31,9 +31,15 @@ from app.schemas.info_fragment import ServiceProposeFragmentsRequest
 from app.services import info_fragment_service
 from app.services.ai.token_usage import build_token_usage
 from app.services.ai_chat.changes import (
+    RESUME_META_KEY,
     _actual_change_suggestions,
+    apply_meta_and_style_update,
+    attach_base_meta,
     effective_pending_snapshot,
+    extract_pending_draft_diff,
+    extract_resume_meta,
     rebase_pending_snapshot,
+    resume_meta_snapshot,
     tool_issue_category,
     validate_propose_change,
 )
@@ -52,7 +58,7 @@ from app.services.info_fragment_service import (
     search_for_agent,
     validate_proposals,
 )
-from app.services.resume_service import get_resume
+from app.services.resume_service import get_resume, get_version, list_resumes, list_versions
 
 router = APIRouter()
 
@@ -86,7 +92,10 @@ def service_update_resume(
         ):
             # 同轮两次调用之间若用户手改保存了简历，先把前一次暂存 rebase 到最新简历上再叠加。
             base_data = rebase_pending_snapshot(
-                payload.origin_resume_data, payload.base_resume_data, real_resume_data
+                payload.origin_resume_data,
+                payload.base_resume_data,
+                real_resume_data,
+                current_meta=resume_meta_snapshot(resume),
             )
         else:
             base_data = deepcopy(payload.base_resume_data)
@@ -99,9 +108,14 @@ def service_update_resume(
     import_labels: list[str] = []
 
     if payload.from_library:
+        # import_fragments 末尾会调 normalize_resume_document 剥离 `_meta`，
+        # 导入前先留存已有元信息/样式暂存，导入后再回填，避免叠加导入把前序样式提案洗掉。
+        clean_for_import, preserved_meta = extract_resume_meta(data)
         data, added, _rows = import_fragments_fn(
-            db, payload.user_id, resume, payload.from_library, base_data=data
+            db, payload.user_id, resume, payload.from_library, base_data=clean_for_import
         )
+        if preserved_meta:
+            data[RESUME_META_KEY] = preserved_meta
         import_labels.extend(f"导入信息库：{label}" for label in added)
 
     if payload.updates:
@@ -113,6 +127,16 @@ def service_update_resume(
         if issue:
             return success({"ok": False, "category": tool_issue_category(issue), "retryable": False, "reason": issue})
         data = merged or data
+
+    if payload.meta or payload.style:
+        data, meta_issue = apply_meta_and_style_update(
+            data,
+            resume,
+            meta=payload.meta,
+            style=payload.style,
+        )
+        if meta_issue:
+            return success({"ok": False, "category": "validation", "retryable": False, "reason": meta_issue})
 
     if data == base_data and not import_labels:
         return success(
@@ -146,7 +170,7 @@ def service_update_resume(
             "optimized_resume_data": data,
             "suggestions": labels,
             "base_revision": cur_rev,
-            "base_resume_data": real_resume_data,
+            "base_resume_data": attach_base_meta(real_resume_data, resume, when_meta_present=data),
         }
     )
 
@@ -206,6 +230,135 @@ def service_propose_info_fragments(
             "issues": issues,
         }
     )
+
+
+def _compact_resume_for_agent(resume_data: dict[str, Any] | None) -> dict[str, Any]:
+    """跨简历读取时的精简视图：去掉头像/大布局配置，保留核心经历与技能，控制上下文开销。"""
+    data = deepcopy(resume_data or {})
+    basics = data.get("basics")
+    if isinstance(basics, dict):
+        basics.pop("avatar", None)
+        basics.pop("field_config", None)
+    data.pop("layout", None)
+    return data
+
+
+def _resume_card(resume: Any, current_resume_id: int | None = None) -> dict[str, Any]:
+    data = getattr(resume, "resume_data", None) or {}
+    basics = data.get("basics") if isinstance(data.get("basics"), dict) else {}
+    counts = {
+        key: len(data.get(key) or [])
+        for key in ("education", "skills", "work", "projects", "awards", "custom_sections")
+        if isinstance(data.get(key), list) and len(data.get(key) or []) > 0
+    }
+    updated = getattr(resume, "update_time", None)
+    return {
+        "id": resume.id,
+        "title": resume.title,
+        "target_title": str(basics.get("title") or "").strip(),
+        "language": resume.language,
+        "template_id": resume.template_id,
+        "is_current": current_resume_id is not None and int(resume.id) == int(current_resume_id),
+        "section_counts": counts,
+        "update_time": updated.isoformat(timespec="seconds") if updated else None,
+    }
+
+
+@router.get("/service/tool/resumes/search")
+def service_search_user_resumes(
+    user_id: int,
+    request: Request,
+    query: str = "",
+    target_resume_id: int | None = None,
+    current_resume_id: int | None = None,
+    limit: int = 8,
+    db: Session = Depends(get_db),
+    ticket: TurnTicket = Depends(require_turn_ticket),
+):
+    """内部工具回调：跨简历只读检索与读取（严格按 user_id 隔离）。"""
+    guard_turn_scope(ticket, user_id=user_id, request=request)
+    if target_resume_id is not None:
+        try:
+            target = _pkg_attr("get_resume", get_resume)(db, user_id, target_resume_id)
+        except AppException:
+            return success({"ok": False, "category": "business", "reason": "目标简历不存在或无权访问"})
+        return success(
+            {
+                "ok": True,
+                "resume": {
+                    **_resume_card(target, current_resume_id),
+                    "data": _compact_resume_for_agent(target.resume_data),
+                },
+            }
+        )
+    capped = max(1, min(int(limit or 8), 20))
+    items, total = list_resumes(db, user_id, page=1, page_size=capped, keyword=query.strip() or None)
+    return success(
+        {
+            "ok": True,
+            "items": [_resume_card(item, current_resume_id) for item in items],
+            "total": total,
+        }
+    )
+
+
+@router.get("/service/tool/resumes/versions")
+def service_inspect_resume_versions(
+    user_id: int,
+    resume_id: int,
+    request: Request,
+    version_id: int | None = None,
+    limit: int = 10,
+    db: Session = Depends(get_db),
+    ticket: TurnTicket = Depends(require_turn_ticket),
+):
+    """内部工具回调：查看当前简历的历史版本列表或指定版本与当前版本的差异（只读）。"""
+    guard_turn_scope(ticket, user_id=user_id, resume_id=resume_id, request=request)
+    resume = _pkg_attr("get_resume", get_resume)(db, user_id, resume_id)
+    if version_id is not None:
+        try:
+            version = get_version(db, user_id, resume_id, version_id)
+        except AppException:
+            return success({"ok": False, "category": "business", "reason": "指定的历史版本不存在"})
+        current_data = resume.resume_data or {}
+        version_data = version.resume_data or {}
+        changes = _actual_change_suggestions(version_data, current_data)
+        diff = extract_pending_draft_diff(version_data, current_data)
+        created = getattr(version, "create_time", None)
+        return success(
+            {
+                "ok": True,
+                "version": {
+                    "id": version.id,
+                    "revision": version.revision,
+                    "source": version.source,
+                    "reason": version.reason,
+                    "create_time": created.isoformat(timespec="seconds") if created else None,
+                    "resume_title": getattr(version, "resume_title", None),
+                    "language": getattr(version, "language", None),
+                    "changes_since_version": changes,
+                    "diff_since_version": diff,
+                    "data": _compact_resume_for_agent(version_data),
+                },
+            }
+        )
+    capped = max(1, min(int(limit or 10), 20))
+    rows, total = list_versions(db, user_id, resume_id, page=1, page_size=capped)
+    items = []
+    for row in rows:
+        created = getattr(row, "create_time", None)
+        cfg = getattr(row, "template_config", None) or {}
+        items.append(
+            {
+                "id": row.id,
+                "revision": row.revision,
+                "source": row.source,
+                "reason": row.reason,
+                "template_id": cfg.get("template_id") if isinstance(cfg, dict) else None,
+                "create_time": created.isoformat(timespec="seconds") if created else None,
+            }
+        )
+    return success({"ok": True, "items": items, "total": total})
 
 
 def _usage_entry_payload(task: AiTask) -> dict[str, Any]:
