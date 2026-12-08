@@ -1,48 +1,94 @@
 <script setup lang="ts">
 import { RouterLink } from "vue-router"
-import { ArrowRight } from "lucide-vue-next"
+import { ArrowRight, FileCheck2, FileUp, KeyRound, Share2 } from "lucide-vue-next"
 
-const steps = [
+const guarantees = [
   {
-    title: "导入或沉淀经历",
-    desc: "支持 PDF / Word 文本框 / 扫描件与免费 JSON 备份，或存入信息库跨简历复用",
+    icon: FileUp,
+    title: "多格式导入",
+    spec: "PDF / Word / 图片 / JSON",
+    desc: "旧简历直接解析导入；导出的 JSON 备份可免费原样还原。",
   },
   {
-    title: "Flow Agent 逐条打磨",
-    desc: "用 /诊断、/JD匹配 逐条勾选微调，支持另存岗位专属版本与自动快照回滚",
+    icon: KeyRound,
+    title: "自带模型 Key",
+    spec: "OpenAI / DeepSeek / 通义千问",
+    desc: "可填自己的兼容 API Key，密钥加密保存，对话不扣平台点数。",
   },
   {
-    title: "精确预览与投递",
-    desc: "切换 PDF 精确预览、一键适配一页，导出零重复文本层 PDF 或脱敏分享链",
+    icon: FileCheck2,
+    title: "标准 PDF 导出",
+    spec: "原生分页 · 可选文本",
+    desc: "非截图拼接，保留干净文本层，方便招聘系统解析。",
+  },
+  {
+    icon: Share2,
+    title: "在线分享链接",
+    spec: "支持隐藏联系方式",
+    desc: "发给内推或审阅时可隐去手机号和邮箱，随时关闭链接。",
   },
 ]
 </script>
 
 <template>
-  <section class="bg-white py-12 border-t border-zinc-100 sm:py-28">
-    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 text-center">
-      <h2 class="text-xl font-medium tracking-tight text-zinc-900 sm:text-4xl">三步打造可面试追问的投递级简历</h2>
+  <section class="bg-zinc-50/70 py-16 sm:py-24">
+    <div class="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+      <div class="max-w-xl">
+        <h2 class="text-balance text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl">
+          导入、改写、导出，顺手好用
+        </h2>
+      </div>
 
-      <div class="mt-8 sm:mt-16">
-        <div class="mx-auto grid max-w-4xl grid-cols-1 gap-6 sm:grid-cols-3 sm:gap-10">
-          <div v-for="(item, index) in steps" :key="item.title" class="group flex flex-col items-center">
-            <div class="flex h-11 w-11 sm:h-14 sm:w-14 items-center justify-center rounded-xl border border-zinc-200 bg-zinc-50 text-base sm:text-lg font-semibold text-zinc-900 mb-3 sm:mb-5 transition-colors duration-100 group-hover:bg-zinc-100 group-hover:border-zinc-300">
-              {{ index + 1 }}
+      <!-- 2×2 构造线网格（与上方演示区块同宽对齐，避免左侧大块留白） -->
+      <div class="mt-8 overflow-hidden rounded-2xl border border-zinc-200 bg-white">
+        <div class="grid grid-cols-1 divide-y divide-zinc-200/80 sm:grid-cols-2 sm:divide-y-0">
+          <div
+            v-for="(item, idx) in guarantees"
+            :key="item.title"
+            class="p-5 sm:p-6"
+            :class="[
+              idx % 2 === 1 ? 'sm:border-l sm:border-zinc-200/80' : '',
+              idx >= 2 ? 'sm:border-t sm:border-zinc-200/80' : '',
+            ]"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <component :is="item.icon" class="h-4 w-4 shrink-0 text-zinc-700" />
+                <h3 class="text-sm font-semibold text-zinc-900">{{ item.title }}</h3>
+              </div>
+              <span class="rounded-md bg-zinc-100 px-2 py-0.5 text-xs text-zinc-600">
+                {{ item.spec }}
+              </span>
             </div>
-            <span class="text-sm sm:text-base font-semibold text-zinc-900">{{ item.title }}</span>
-            <p class="mt-1.5 max-w-[260px] text-xs sm:text-sm leading-relaxed text-zinc-500">{{ item.desc }}</p>
+            <p class="mt-2.5 text-sm leading-relaxed text-zinc-600">
+              {{ item.desc }}
+            </p>
           </div>
         </div>
       </div>
 
-      <div class="mt-10 sm:mt-16 flex flex-wrap items-center justify-center gap-3">
-        <RouterLink to="/workspace" class="inline-flex h-11 sm:h-12 items-center justify-center rounded-full bg-wb-primary px-8 text-xs sm:text-sm font-medium !text-white transition-colors duration-100 hover:bg-wb-primary-hover focus:outline-none focus:ring-2 focus:ring-zinc-900 focus:ring-offset-2">
-          立即免费创建
-          <ArrowRight class="w-4 h-4 ml-2 text-white" />
-        </RouterLink>
-        <RouterLink to="/help" class="inline-flex h-11 sm:h-12 items-center justify-center rounded-full border border-zinc-200 bg-white px-7 text-xs sm:text-sm font-medium text-zinc-700 transition-colors hover:bg-wb-hover hover:text-zinc-950">
-          查阅使用指南
-        </RouterLink>
+      <!-- 收尾行动区 -->
+      <div class="mt-10 rounded-2xl border border-zinc-200 bg-white px-6 py-8 sm:mt-12 sm:px-8 sm:py-10">
+        <div class="flex flex-col items-start justify-between gap-5 sm:flex-row sm:items-center">
+          <h2 class="text-balance text-xl font-semibold tracking-tight text-zinc-900 sm:text-2xl">
+            现在就开始整理你的简历
+          </h2>
+          <div class="flex flex-wrap items-center gap-3">
+            <RouterLink
+              to="/workspace"
+              class="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-wb-primary px-6 text-sm font-semibold !text-white transition-colors duration-100 hover:bg-wb-primary-hover active:scale-[0.98]"
+            >
+              <span>进入工作区</span>
+              <ArrowRight class="h-4 w-4 text-white" />
+            </RouterLink>
+            <RouterLink
+              to="/help"
+              class="inline-flex h-11 items-center justify-center rounded-lg border border-zinc-200 bg-white px-5 text-sm font-medium text-zinc-700 transition-colors duration-100 hover:bg-wb-hover hover:text-zinc-950"
+            >
+              使用指南
+            </RouterLink>
+          </div>
+        </div>
       </div>
     </div>
   </section>
