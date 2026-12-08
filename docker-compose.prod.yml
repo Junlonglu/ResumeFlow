@@ -1,0 +1,73 @@
+# 2 核 2 GiB / 40 GiB 单机全栈生产覆盖配置。
+# 用法（与基础 docker-compose.yml 叠加）：
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile full up -d
+#
+# 前置要求：
+#   1. 宿主机配置 4 GiB Swap（给 Chromium 渲染与突发峰值兜底）
+#   2. 宿主机前置 Caddy（见 deploy/Caddyfile.example）或 Nginx 终止 HTTPS 并反代到 127.0.0.1:8080
+#   3. 镜像建议在本地/CI 构建并推送到镜像仓库，服务器仅 pull，避免在 2C2G 本机 build 触发 OOM
+#   4. 生产默认使用阿里云 OSS（backend/.env 配置 STORAGE_PROVIDER=aliyun_oss），本配置默认不启动 MinIO；
+#      定时备份请使用：bash scripts/ops/backup.sh --skip-minio --keep-days 7
+
+x-prod-logging: &prod-logging
+  driver: json-file
+  options:
+    max-size: "${DOCKER_LOG_MAX_SIZE:-10m}"
+    max-file: "${DOCKER_LOG_MAX_FILE:-3}"
+
+services:
+  mysql:
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --performance-schema=OFF
+      - --innodb-buffer-pool-size=128M
+      - --max-connections=60
+      - --skip-log-bin
+    mem_limit: ${MYSQL_MEM_LIMIT:-512m}
+    logging: *prod-logging
+
+  # 生产使用阿里云 OSS，将 MinIO 归入独立 profile，--profile full 时不会启动
+  minio:
+    profiles: ["minio"]
+    mem_limit: ${MINIO_MEM_LIMIT:-256m}
+    logging: *prod-logging
+
+  redis:
+    environment:
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-64mb}
+    mem_limit: ${REDIS_MEM_LIMIT:-128m}
+    logging: *prod-logging
+
+  ai-service:
+    environment:
+      # 全栈 Docker 模式下走容器内网直连 backend，避免受宿主机防火墙拦截
+      PI_FASTAPI_BASE_URL: ${PI_FASTAPI_BASE_URL:-http://backend:8000}
+    mem_limit: ${AI_SERVICE_MEM_LIMIT:-384m}
+    logging: *prod-logging
+
+  backend:
+    environment:
+      # 2C2G 下严格限制 Chromium 单并发渲染并收紧数据库连接池，防止并发导出 OOM
+      PDF_RENDER_CONCURRENCY: ${PDF_RENDER_CONCURRENCY:-1}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      MAINTENANCE_PDF_CACHE_TTL_DAYS: ${MAINTENANCE_PDF_CACHE_TTL_DAYS:-7}
+    depends_on: !override
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ai-service:
+        condition: service_healthy
+      backend-migrate:
+        condition: service_completed_successfully
+    mem_limit: ${BACKEND_MEM_LIMIT:-1024m}
+    logging: *prod-logging
+
+  frontend:
+    # 生产仅监听本机回环，由宿主机 Caddy/Nginx 统一托管 80/443 HTTPS 流量
+    ports: !override
+      - "127.0.0.1:${WEB_PORT:-8080}:8080"
+    mem_limit: ${FRONTEND_MEM_LIMIT:-96m}
+    logging: *prod-logging

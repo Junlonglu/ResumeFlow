@@ -49,8 +49,8 @@ PDF_RESOURCE_TIMEOUT = 3
 # 被导出过的简历都会在进程里永久留一条，长期运行只增不减。
 _pdf_locks: dict[str, tuple[Lock, int]] = {}
 _pdf_locks_guard = Lock()
-# 全局 Chromium 并发渲染上限：避免不同简历同时导出把容器内存打爆。
-_CHROMIUM_RENDER_SEMAPHORE = Semaphore(3)
+# 全局 Chromium 并发渲染上限：避免不同简历同时导出把容器内存打爆（可通过 PDF_RENDER_CONCURRENCY 调整）。
+_CHROMIUM_RENDER_SEMAPHORE = Semaphore(settings.pdf_render_concurrency)
 # 等锁与等信号量超时：避免高并发 PDF 无限阻塞把 FastAPI 40 线程池全部占死。
 PDF_LOCK_WAIT_TIMEOUT_SECONDS = 15.0
 PDF_SEMAPHORE_WAIT_TIMEOUT_SECONDS = 15.0

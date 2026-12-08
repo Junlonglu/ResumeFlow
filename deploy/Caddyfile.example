@@ -1,0 +1,37 @@
+# ResumeFlow 生产 HTTPS 反向代理配置示例（Caddy 2）
+#
+# 优点：自动申请并自动续期 Let's Encrypt 免费 HTTPS 证书，无需手动配置 Certbot。
+# 使用前确保域名 junlong.pro（及可选 www.junlong.pro）的 DNS A 记录已指向本机公网 IP，
+# 且云服务器安全组已放行 TCP 80 与 443 端口。
+#
+# 部署方式（Ubuntu / Debian）：
+#   1. 安装 Caddy：https://caddyserver.com/docs/install
+#   2. 复制本文件至 /etc/caddy/Caddyfile
+#   3. 执行 sudo systemctl reload caddy
+
+www.junlong.pro {
+    redir https://junlong.pro{uri} permanent
+}
+
+junlong.pro {
+    # 与 frontend/nginx.conf 的 client_max_body_size 40m 保持一致
+    request_body {
+        max_size 40MB
+    }
+
+    # AI 对话走 SSE 流式响应：必须关闭响应缓冲（flush_interval -1）并放宽读超时至 360s
+    handle /api/* {
+        reverse_proxy 127.0.0.1:8080 {
+            flush_interval -1
+            transport http {
+                read_timeout 360s
+                write_timeout 360s
+            }
+        }
+    }
+
+    # 前端静态页面与其他请求
+    handle {
+        reverse_proxy 127.0.0.1:8080
+    }
+}

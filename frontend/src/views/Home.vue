@@ -5,6 +5,8 @@ import AgentGenerateShowcase from "@/components/home/AgentGenerateShowcase.vue"
 import TemplateShowcase from "@/components/home/TemplateShowcase.vue"
 import FeatureSection from "@/components/home/FeatureSection.vue"
 import WorkflowSection from "@/components/home/WorkflowSection.vue"
+
+const icpRecord = (import.meta.env.VITE_ICP_RECORD || "粤ICP备2024268318号").trim()
 </script>
 
 <template>
@@ -28,8 +30,17 @@ import WorkflowSection from "@/components/home/WorkflowSection.vue"
         <RouterLink to="/login" class="transition-colors hover:text-zinc-950">登录 / 注册</RouterLink>
       </nav>
     </div>
-    <div class="mx-auto mt-6 max-w-7xl border-t border-zinc-200/70 pt-4 text-xs text-zinc-500">
+    <div class="mx-auto mt-6 flex max-w-7xl flex-col items-center justify-between gap-2 border-t border-zinc-200/70 pt-4 text-xs text-zinc-500 sm:flex-row">
       <span>&copy; 2026 ResumeFlow</span>
+      <a
+        v-if="icpRecord"
+        href="https://beian.miit.gov.cn/"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="transition-colors hover:text-zinc-900"
+      >
+        {{ icpRecord }}
+      </a>
     </div>
   </footer>
 </template>

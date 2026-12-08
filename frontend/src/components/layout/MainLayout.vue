@@ -13,7 +13,7 @@ const route = useRoute()
 const loggedIn = computed(() => Boolean(user.token))
 const mobileMenuOpen = ref(false)
 const userMenuOpen = ref(false)
-const userInitial = computed(() => (user.userInfo?.username || "V").trim().slice(0, 1).toUpperCase() || "V")
+const userInitial = computed(() => (user.userInfo?.username || "R").trim().slice(0, 1).toUpperCase() || "R")
 
 function handleEscape(event: KeyboardEvent) {
   if (event.key === "Escape") {

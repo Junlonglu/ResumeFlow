@@ -2,7 +2,7 @@
 
 ResumeFlow 是一个面向求职者的智能简历生成与优化平台，提供在线简历编辑、AI 对话式优化、JD 匹配优化、多模板预览、分享，以及 PDF / JSON 导出能力。项目采用前后端分离架构，后端基于 FastAPI，前端基于 Vue 3 + Vite。
 
-**线上体验：[https://vitaflow.vip](https://vitaflow.vip)**
+**线上体验：[https://junlong.pro](https://junlong.pro)**
 
 ## 主要功能
 
@@ -32,7 +32,7 @@ ResumeFlow 是一个面向求职者的智能简历生成与优化平台，提供
 ## 项目结构
 
 ```text
-vitaflow/
+ResumeFlow/
 ├── backend/                         # FastAPI 后端（:8000）
 │   ├── app/
 │   │   ├── api/                     # 认证、简历、AI、信息库、头像库、自带模型、分享、导出及管理端接口
@@ -340,9 +340,13 @@ ADMIN_EMAILS=admin@example.com
 
 受个人能力与实践经验所限，项目中难免存在考虑不周或实现不完善之处，欢迎反馈、指正与交流。
 
+## 致谢
+
+本项目初始架构参考并衍生自开源项目 [VitaFlow](https://github.com/cgz233/vitaflow)，在此向原作者及社区贡献者表示感谢。
+
 ## 许可证
 
-本项目采用 [PolyForm Noncommercial License 1.0.0](LICENSE)：
+本项目遵循原项目的 [PolyForm Noncommercial License 1.0.0](LICENSE)：
 
 - 允许个人学习、研究、修改和非商业分发。
 - 未经授权，不得将本项目用于商业目的。

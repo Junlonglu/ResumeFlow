@@ -164,6 +164,8 @@ class Settings(BaseSettings):
     pdf_renderer: str = "chromium"
     pdf_chromium_executable_path: str = ""
     pdf_render_timeout_ms: int = 30000
+    # Chromium 并发渲染上限：低配（如 2C2G）服务器建议设为 1，避免多进程瞬时 OOM。
+    pdf_render_concurrency: int = Field(default=3, ge=1, le=8)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
