@@ -10,7 +10,7 @@
 - AI 服务位于 `ai-service/`，是承载 pi-agent 运行时的 Node 旁路服务（`@earendil-works/pi-coding-agent@0.83.0` 锁版）。FastAPI 通过 HTTP/SSE 代理调用它，认证、数据库、计费仍归 FastAPI。详见 `docs/PROJECT-OVERVIEW.md`。
 - 后端接口统一挂载在 `/api` 下，响应结构应保持 `{ code, message, data }`。
 - 简历预览和 PDF 导出共用后端 HTML 渲染服务，改模板、样式或预览逻辑时要同时考虑浏览器预览与 PDF 的一致性。Word 导出已下线（`/api/resumes/{id}/export/word` 返回 410），不要把它当成在用功能。
-- 运行分两种模式：手动开发（默认）`docker compose up -d` 只启动 mysql/redis/minio/ai-service，后端 8000 与前端 5173 需在宿主机分别启动；全栈 `docker compose --profile full up -d --build` 额外启动 backend/frontend(Nginx)，入口为 `http://localhost:8080`。排查「页面打不开 / 502 / 接口 500」时，先确认当前模式以及对应进程是否真的在监听。
+- 运行分两种模式：手动开发（默认）`docker compose up -d` 启动 mysql/redis/ai-service（本地用 MinIO 需在根目录 `.env` 设 `COMPOSE_PROFILES=minio`），后端 8000 与前端 5173 需在宿主机分别启动；全栈 `docker compose --profile full up -d --build` 额外启动 backend/frontend(Nginx)，入口为 `http://localhost:8080`。排查「页面打不开 / 502 / 接口 500」时，先确认当前模式以及对应进程是否真的在监听。
 
 ## 协作原则
 
@@ -75,7 +75,7 @@
 基础设施（两种模式共用）：
 
 ```bash
-docker compose up -d                          # 手动开发：mysql/redis/minio/ai-service
+docker compose up -d                          # 手动开发：mysql/redis/ai-service（本地用 MinIO 在 .env 设 COMPOSE_PROFILES=minio）
 docker compose --profile full up -d --build   # 全栈：额外起 backend/frontend，入口 8080
 ```
 

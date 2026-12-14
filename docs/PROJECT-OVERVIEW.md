@@ -26,7 +26,7 @@ ResumeFlow（中文名「简历流」）是一个面向求职者的**智能简�
 | 前端 | Vue 3 + TypeScript + Vite + Vue Router + Pinia + Tailwind CSS；axios 拦截器统一请求；EventSource 不可用，AI 流式走 `fetch` + `ReadableStream` |
 | 后端 | FastAPI + SQLAlchemy 2.x + Alembic + Pydantic v2；MySQL 8.0 + Redis 7 + MinIO/阿里云 OSS；Jinja2 模板；Playwright(Chromium) 出 PDF（Word 导出已下线，接口回 410） |
 | AI 服务 | Node 22 + Express 4 + `@earendil-works/pi-coding-agent@0.83.0`（锁定版本，含 `@earendil-works/pi-ai`）；tsx 运行 TS |
-| 部署 | Docker Compose；MySQL / Redis / MinIO / ai-service 常驻，backend 与 frontend 可选容器化（`--profile full`） |
+| 部署 | Docker Compose；MySQL / Redis / ai-service 常驻，MinIO 按需启用（`COMPOSE_PROFILES=minio`），backend 与 frontend 可选容器化（`--profile full`） |
 
 > AI 管线已迁至 `ai-service/`（pi-agent 运行时）：`requirements.txt` 中已无 langchain 依赖，旧链路退役后 `backend/app/services/ai/` 仅剩 `token_usage.py`。
 
@@ -539,7 +539,7 @@ JSON 快照**故意不含** `id` / `user_id` / `share_token` / `create_time`：�
 ## 10. 部署
 
 ```bash
-# 开发：只起中间件与 ai-service，前后端跑宿主机（保留热更新）
+# 开发：起中间件与 ai-service，前后端跑宿主机（保留热更新；本地用 MinIO 时先在 .env 设 COMPOSE_PROFILES=minio）
 docker compose up -d
 
 # 全栈：多起 backend-migrate → backend → frontend(Nginx)

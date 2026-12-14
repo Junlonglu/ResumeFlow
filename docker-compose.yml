@@ -1,20 +1,21 @@
-# 双模式：
-#   1) 手动开发（默认）：docker compose up -d
+# 双模式（单一 docker-compose.yml，默认已按 2C2G 生产规格收敛内存与日志上限）：
+#   1) 手动开发（本地用 MinIO）：在根目录 .env 设置 COMPOSE_PROFILES=minio 后执行
+#      docker compose up -d
 #      只启动 mysql / redis / minio / ai-service；后端与前端在宿主机运行（保留热更新）。
-#   2) 全栈一键部署：docker compose --profile full up -d --build
-#      额外启动 backend-migrate / backend / frontend(Nginx)，入口 http://localhost:8080
+#   2) 全栈部署（线上默认用阿里云 OSS，不启 MinIO）：
+#      docker compose --profile full up -d
+#      额外启动 backend-migrate / backend / frontend(Nginx)，默认仅绑定 127.0.0.1:8080（局域网直连可设 WEB_BIND_HOST=0.0.0.0）
 #
 # 环境变量：
-#   - 根目录 .env 供 compose 插值（AI 服务配置、端口、全栈模式覆盖项）
-#   - backend/.env 供后端进程读取；全栈模式下容器主机名由 environment 覆盖
-#   - ai-service 容器同时用于两种模式，PI_FASTAPI_BASE_URL 保持 host.docker.internal
-#     （全栈模式依赖 backend 继续发布 8000 端口），因此无需按模式切换配置
+#   - 根目录 .env 供 compose 插值（AI 服务配置、端口、全栈模式覆盖项、COMPOSE_PROFILES）
+#   - backend/.env 供后端进程读取；全栈模式下容器主机名与 2C2G 参数由 environment 覆盖
+#   - 生产全栈建议在根目录 .env 设置 PI_FASTAPI_BASE_URL=http://backend:8000 走容器内网直连
 
 x-default-logging: &default-logging
   driver: json-file
   options:
-    max-size: "${DOCKER_LOG_MAX_SIZE:-20m}"
-    max-file: "${DOCKER_LOG_MAX_FILE:-5}"
+    max-size: "${DOCKER_LOG_MAX_SIZE:-10m}"
+    max-file: "${DOCKER_LOG_MAX_FILE:-3}"
 
 x-backend-build: &backend-build
   build:
@@ -39,7 +40,11 @@ services:
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
-    mem_limit: ${MYSQL_MEM_LIMIT:-1536m}
+      - --performance-schema=OFF
+      - --innodb-buffer-pool-size=128M
+      - --max-connections=60
+      - --skip-log-bin
+    mem_limit: ${MYSQL_MEM_LIMIT:-512m}
     logging: *default-logging
     restart: unless-stopped
     healthcheck:
@@ -49,7 +54,10 @@ services:
       timeout: 3s
       retries: 20
 
+  # 本地开发可选自建 MinIO（在根目录 .env 设置 COMPOSE_PROFILES=minio 或执行 --profile minio 启动）；
+  # 生产环境使用阿里云 OSS 时默认不启动，节省约 200MiB 内存与磁盘。
   minio:
+    profiles: ["minio"]
     image: minio/minio:RELEASE.2025-09-07T16-13-09Z
     container_name: vitaflow-minio
     ports:
@@ -61,7 +69,7 @@ services:
     volumes:
       - minio-data:/data
     command: server /data --console-address ":9001"
-    mem_limit: ${MINIO_MEM_LIMIT:-512m}
+    mem_limit: ${MINIO_MEM_LIMIT:-256m}
     logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:9000/minio/health/live || mc ready local || exit 1"]
@@ -77,11 +85,11 @@ services:
       - "${BIND_HOST:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-256mb}
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-64mb}
     command: ["sh", "-c", "if [ -n \"$$REDIS_PASSWORD\" ]; then exec redis-server --requirepass \"$$REDIS_PASSWORD\" --maxmemory \"$$REDIS_MAXMEMORY\" --maxmemory-policy volatile-lru; else exec redis-server --maxmemory \"$$REDIS_MAXMEMORY\" --maxmemory-policy volatile-lru; fi"]
     volumes:
       - redis-data:/data
-    mem_limit: ${REDIS_MEM_LIMIT:-384m}
+    mem_limit: ${REDIS_MEM_LIMIT:-128m}
     logging: *default-logging
     restart: unless-stopped
     healthcheck:
@@ -116,8 +124,8 @@ services:
       # 且必须小于 Nginx 的 client_max_body_size（40m）——内层先拒才能返回
       # JSON 错误。后端启动自检会通过 /v1/contracts 核对这三个数（RF-044）。
       AI_BODY_LIMIT_MB: ${AI_BODY_LIMIT_MB:-32}
-      # 工具回调/计费回调指向宿主机 FastAPI（Windows/macOS Docker Desktop 内置该域名）。
-      # 全栈模式下 backend 也发布 8000，因此该值在两种模式都成立。
+      # 工具回调/计费回调地址：手动开发模式默认指向宿主机 FastAPI（host.docker.internal:8000）；
+      # 全栈 Docker 模式（尤其是 Linux 生产环境，backend 仅绑 127.0.0.1）须在根目录 .env 设为 http://backend:8000 走容器内网直连。
       PI_FASTAPI_BASE_URL: ${PI_FASTAPI_BASE_URL:-http://host.docker.internal:8000}
       # 联网搜索工具：none（默认，禁用）| bocha | tavily；配 SEARCH_API_KEY 才注册 web_search
       SEARCH_PROVIDER: ${SEARCH_PROVIDER:-none}
@@ -129,7 +137,7 @@ services:
       - ./ai-service/.pi-agent:/app/.pi-agent
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    mem_limit: ${AI_SERVICE_MEM_LIMIT:-768m}
+    mem_limit: ${AI_SERVICE_MEM_LIMIT:-384m}
     logging: *default-logging
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8300/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
@@ -190,6 +198,11 @@ services:
       PDF_CHROMIUM_EXECUTABLE_PATH: ""
       EXPORT_DIR: storage/exports
       UPLOAD_DIR: storage/uploads
+      # 2C2G 默认收敛并发与连接池（高配机器可在根目录 .env 调大）
+      PDF_RENDER_CONCURRENCY: ${PDF_RENDER_CONCURRENCY:-1}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      MAINTENANCE_PDF_CACHE_TTL_DAYS: ${MAINTENANCE_PDF_CACHE_TTL_DAYS:-7}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173}
     volumes:
       # 导出文件、PDF 缓存、日志持久化到宿主机
@@ -200,13 +213,11 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio:
-        condition: service_started
       ai-service:
         condition: service_healthy
       backend-migrate:
         condition: service_completed_successfully
-    mem_limit: ${BACKEND_MEM_LIMIT:-2560m}
+    mem_limit: ${BACKEND_MEM_LIMIT:-1024m}
     logging: *default-logging
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"]
@@ -223,14 +234,15 @@ services:
       context: ./frontend
       args:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
+        VITE_ICP_RECORD: ${VITE_ICP_RECORD:-}
     image: vitaflow-frontend:latest
     container_name: vitaflow-frontend
     ports:
-      - "${WEB_BIND_HOST:-0.0.0.0}:${WEB_PORT:-8080}:8080"
+      - "${WEB_BIND_HOST:-127.0.0.1}:${WEB_PORT:-8080}:8080"
     depends_on:
       backend:
         condition: service_healthy
-    mem_limit: ${FRONTEND_MEM_LIMIT:-256m}
+    mem_limit: ${FRONTEND_MEM_LIMIT:-96m}
     logging: *default-logging
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]

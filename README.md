@@ -131,6 +131,7 @@ ResumeFlow/
 需要 Docker Desktop / Docker Engine，在仓库根目录执行：
 
 ```bash
+# 本地使用内置 MinIO 时，先在根目录 .env 取消注释 COMPOSE_PROFILES=minio（或追加 --profile minio）
 docker compose --profile full up -d --build
 ```
 
@@ -138,9 +139,9 @@ docker compose --profile full up -d --build
 
 - 前端：<http://localhost:8080>
 - 后端接口文档：<http://localhost:8000/docs>
-- MinIO 控制台：<http://localhost:9001>
+- MinIO 控制台：<http://localhost:9001>（启用 `minio` profile 时）
 
-默认的 `docker compose up -d` 只启动 MySQL / Redis / MinIO / AI 服务，前后端继续按下面的步骤在宿主机运行，适合日常开发（保留热更新）。两种模式的完整说明见 [docs/本地开发环境启动指南.md](docs/本地开发环境启动指南.md)。
+默认的 `docker compose up -d` 启动 MySQL / Redis / AI 服务（根目录 `.env` 配置 `COMPOSE_PROFILES=minio` 时一并启动 MinIO），前后端继续按下面的步骤在宿主机运行，适合日常开发（保留热更新）。两种模式的完整说明见 [docs/本地开发环境启动指南.md](docs/本地开发环境启动指南.md)。
 
 > 构建默认走阿里云 Debian / PyPI 镜像；海外部署可在根目录 `.env` 设置 `APT_MIRROR` 与 `PIP_INDEX_URL` 为官方源。
 

@@ -168,11 +168,13 @@ cp "${REPO_ROOT}/.env.example" "${ROOT_TMP}"
 upsert_env "${ROOT_TMP}" "AI_SERVICE_TOKEN" "${AI_TOKEN}"
 upsert_env "${ROOT_TMP}" "PI_PROVIDER" "real"
 upsert_env "${ROOT_TMP}" "DEEPSEEK_API_KEY" "${DEEPSEEK_KEY}"
+upsert_env "${ROOT_TMP}" "PI_FASTAPI_BASE_URL" "http://backend:8000"
 upsert_env "${ROOT_TMP}" "WEB_BIND_HOST" "127.0.0.1"
 upsert_env "${ROOT_TMP}" "MYSQL_ROOT_PASSWORD" "${MYSQL_PASS}"
 upsert_env "${ROOT_TMP}" "REDIS_PASSWORD" "${REDIS_PASS}"
 upsert_env "${ROOT_TMP}" "REDIS_URL_DOCKER" "${REDIS_DOCKER_URL}"
 upsert_env "${ROOT_TMP}" "CORS_ORIGINS" "${CORS_ORIGIN}"
+upsert_env "${ROOT_TMP}" "PDF_RENDER_CONCURRENCY" "1"
 chmod 600 "${ROOT_TMP}"
 
 # 4. 基于 backend/.env.example 生成 backend/.env（临时文件）

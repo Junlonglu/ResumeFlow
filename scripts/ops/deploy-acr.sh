@@ -3,7 +3,7 @@
 #
 # 功能：
 #   从 ACR（推荐 VPC 内网地址）拉取最新镜像 -> 重命名为 compose 本地镜像名
-#   -> 以 2C2G 生产编排滚动重启 -> 清理悬空旧镜像 -> 打印容器健康状态。
+#   -> 基于单一 docker-compose.yml（默认 2C2G 收敛）滚动重启 -> 清理悬空旧镜像 -> 打印容器健康状态。
 #
 # 环境变量（可在根目录 .env 中预先配置，运行脚本时免手敲）：
 #   ACR_REGISTRY   必填，例如 crpi-xxxx-vpc.cn-shenzhen.personal.cr.aliyuncs.com
@@ -119,8 +119,8 @@ for svc in "${SERVICE_LIST[@]}"; do
   docker tag "${remote}" "${local_img}"
 done
 
-# 2. 仅更新非 backend 服务时加 --no-deps，避免意外连带重启上游服务；
-#    包含 backend 时保留依赖链以确保 backend-migrate 先执行。
+# 2. 先确保基础中间件就绪（不加 --force-recreate，避免常规发版连带重启 MySQL / Redis）；
+#    包含 backend 时单独执行一次数据库迁移，再仅对目标应用容器滚动重建。
 HAS_BACKEND=0
 for svc in "${SERVICE_LIST[@]}"; do
   if [[ "${svc}" == "backend" ]]; then
@@ -129,17 +129,20 @@ for svc in "${SERVICE_LIST[@]}"; do
   fi
 done
 
-UP_ARGS=(-d --force-recreate --wait)
-if [[ "${HAS_BACKEND}" -eq 0 ]]; then
-  UP_ARGS+=(--no-deps)
+echo "[deploy-acr] 检查基础中间件（mysql / redis）状态..."
+docker compose up -d --wait mysql redis
+
+if [[ "${HAS_BACKEND}" -eq 1 ]]; then
+  echo "[deploy-acr] 执行数据库迁移（backend-migrate）..."
+  docker compose --profile full run --rm --no-deps backend-migrate
 fi
 
 echo "[deploy-acr] 滚动重启并等待健康检查：${SERVICE_LIST[*]} ..."
-docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile full up "${UP_ARGS[@]}" "${SERVICE_LIST[@]}"
+docker compose --profile full up -d --force-recreate --no-deps --wait "${SERVICE_LIST[@]}"
 
 # 3. 新容器确认健康后再清理悬空旧镜像，保留异常时的回滚余地
 echo "[deploy-acr] 清理悬空旧镜像..."
 docker image prune -f
 
 echo "[deploy-acr] 当前容器状态："
-docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile full ps
+docker compose --profile full ps

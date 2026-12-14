@@ -5,9 +5,11 @@ FROM node:22-slim AS build
 
 WORKDIR /app
 
-# API 地址在构建时固化。默认同源 /api，由 Nginx 反向代理；不要依赖容器内的 .env。
+# 构建期环境变量（固化进静态产物，不要依赖容器内 .env）
 ARG VITE_API_BASE_URL=/api
 ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
+ARG VITE_ICP_RECORD=
+ENV VITE_ICP_RECORD=$VITE_ICP_RECORD
 
 COPY package.json package-lock.json ./
 RUN npm ci

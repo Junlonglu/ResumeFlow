@@ -8,6 +8,7 @@
 | --- | --- |
 | 第一次接触项目，搞清有哪些模块、怎么跑起来的 | [`PROJECT-OVERVIEW.md`](./PROJECT-OVERVIEW.md) |
 | 把项目跑起来（本地开发 / 全栈 Docker） | [`本地开发环境启动指南.md`](./本地开发环境启动指南.md) |
+| 部署到线上云服务器（2C2G + 阿里云 OSS/ACR + Caddy HTTPS）及日常发版运维 | [`生产环境部署与运维指南.md`](./生产环境部署与运维指南.md) |
 | 改前端 UI、定样式或组件规范 | [`design-system.md`](./design-system.md) |
 | 想把界面改成 WorkBuddy 那种观感 | [`design/workbuddy-visual-reference.md`](./design/workbuddy-visual-reference.md) |
 | 改 AI 对话链路、提示词、技能或工具 | [`ai/resume-agent.md`](./ai/resume-agent.md) → [`ai/ai-call-flows.md`](./ai/ai-call-flows.md) |
@@ -20,13 +21,14 @@
 
 ## 全部文档
 
-### 根目录：入口级（3 篇）
+### 根目录：入口级（4 篇）
 
 | 文档 | 内容 |
 | --- | --- |
 | [`PROJECT-OVERVIEW.md`](./PROJECT-OVERVIEW.md) | 架构总览：技术栈、运行时拓扑、仓库结构、后端分层与 API 总表、数据模型、AI 子系统（§7）、前端架构、预览导出、开发约束、技术债、术语表、关键决策（§14） |
 | [`design-system.md`](./design-system.md) | 设计规范：颜色、字号、圆角、间距、z-index、表单与展示组件约定，以及 WorkBuddy 对齐层（§6）的落点与写法 |
 | [`本地开发环境启动指南.md`](./本地开发环境启动指南.md) | 两种运行模式的环境准备与启动步骤、AI 服务与令牌配置、对话内技能、多模态输入、常见启动故障排查 |
+| [`生产环境部署与运维指南.md`](./生产环境部署与运维指南.md) | 2C2G 单机生产架构、阿里云 ECS/OSS/ACR 与 Caddy 自动 HTTPS 部署全流程、日常发版与备份恢复 SOP、实战踩坑备忘 |
 
 ### `ai/`：AI 子系统专题（5 篇）
 
