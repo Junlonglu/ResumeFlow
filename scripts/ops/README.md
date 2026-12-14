@@ -1,10 +1,37 @@
-# 运维脚本说明（备份与恢复）
+# 运维脚本说明（初始化、发版、备份与恢复）
 
-本目录提供 ResumeFlow 生产与本地通用的轻量备份、恢复脚本，覆盖三类核心持久化资产：
+本目录提供 ResumeFlow 的生产初始化、ACR 一键发版与轻量备份/恢复脚本：
+
+- **`init-prod.sh`**：首次装机交互式向导——自动生成 5 组强随机密钥、同步两端 `AI_SERVICE_TOKEN` 与 `REDIS_URL_DOCKER`、引导填入外部凭据（域名/SMTP/AI Key/阿里云 OSS）并完成目录授权与 `chmod 600`。
+- **`deploy-acr.sh`**：ECS 一键从阿里云 ACR 内网拉取最新镜像、滚动重启并清理旧镜像。
+- **`backup.sh` / `backup.ps1` / `restore.sh`**：覆盖三类核心持久化资产的备份与恢复：
 
 1. **MySQL 全库**（`mysql.sql.gz`）：用户、简历、对话、点数流水、审计日志等全部结构化数据。
 2. **AI 模型目录配置**（`pi-agent.tar.gz`）：`ai-service/.pi-agent/` 下的服务商与路由组配置。
 3. **MinIO 对象存储**（`minio-data.tar.gz`）：头像、公告图片、AI 对话附图等上传文件（生产改用阿里云 OSS 时可加 `--skip-minio` / `-SkipMinio`）。
+
+## 首次装机初始化（`init-prod.sh`）
+
+在全新 Linux ECS 上克隆仓库后执行：
+
+```bash
+bash scripts/ops/init-prod.sh
+```
+
+- 已有 `.env` 或 `backend/.env` 时默认拒绝覆盖，防止误清空线上密钥；确需重建时传 `--force`（会自动备份旧文件）。
+- 生成的 `.env`、`backend/.env` 与 `ai-service/.pi-agent/models.json` 建议加密留存一份到密码管理器，切勿提交到 Git。
+
+## 阿里云 ACR 一键发版（`deploy-acr.sh`）
+
+在服务器根目录 `.env` 配好 `ACR_REGISTRY`（推荐使用 `-vpc` 内网域名）与 `ACR_NAMESPACE=resumeflow` 后，每次本地推送新镜像到 ACR，在 ECS 执行：
+
+```bash
+# 更新全部 3 个服务（ai-service / frontend / backend）
+bash scripts/ops/deploy-acr.sh
+
+# 仅更新前端
+bash scripts/ops/deploy-acr.sh --services "frontend"
+```
 
 ## 安全与可靠性特性
 
