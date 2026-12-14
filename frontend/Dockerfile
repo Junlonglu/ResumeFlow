@@ -1,5 +1,7 @@
 # ResumeFlow 前端镜像：Vue/Vite 构建产物由 Nginx 托管，并把 /api 反代到后端。
-FROM node:22-alpine AS build
+# 构建阶段使用 glibc 的 node:22-slim（避免 Alpine musl 下 lightningcss 原生二进制解析失败），
+# 运行阶段仍使用极轻量的 nginx-unprivileged:1.27-alpine，最终镜像体积不变。
+FROM node:22-slim AS build
 
 WORKDIR /app
 
