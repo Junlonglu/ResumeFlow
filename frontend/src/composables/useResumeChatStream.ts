@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref, type ComputedRef } from "vue"
+import { computed, onBeforeUnmount, type ComputedRef } from "vue"
 
 import {
   clearResumeChatMessagesApi,
@@ -16,6 +16,13 @@ import {
   type ToolStep,
 } from "@/api/ai"
 import { useChatStore } from "@/stores/chat"
+import {
+  abortResumeActiveTurn,
+  getResumeActiveTurn,
+  getResumeChatStreamBucket,
+  setResumeActiveTurn,
+  type ResumeChatStreamBucket,
+} from "@/stores/chatStream"
 import { ApiError, isConflictError } from "@/api/request"
 import { errorMessage, isAbortError } from "@/utils/errorText"
 import { isJdIntentPrompt } from "@/utils/jdContext"
@@ -73,6 +80,7 @@ function buildClientMeta(pageCount?: number): { page_count: number } | undefined
 }
 
 const IMAGE_UNSUPPORTED = "当前选择的模型不支持图片输入，请切换到支持多模态的模型后再"
+const EMPTY_MESSAGES = Object.freeze([]) as unknown as ChatMessage[]
 
 /**
  * 简历对话的流式回合：消息列表、发送、重新生成、确认/取消、清空、新建会话。
@@ -85,24 +93,61 @@ const IMAGE_UNSUPPORTED = "当前选择的模型不支持图片输入，请切�
  */
 export function useResumeChatStream(options: ResumeChatStreamOptions) {
   const chatStore = useChatStore()
+  let unmounted = false
 
-  const messages = ref<ChatMessage[]>([])
-  const loading = ref(false)
-  const error = ref("")
+  const currentBucket = computed(() => getResumeChatStreamBucket(options.resumeId.value))
+  const activeSessionId = computed(() => chatStore.activeSessionId(options.resumeId.value))
+  const messages = computed<ChatMessage[]>({
+    get: () =>
+      currentBucket.value.sessionId === activeSessionId.value
+        ? currentBucket.value.messages
+        : EMPTY_MESSAGES,
+    set: (value) => {
+      currentBucket.value.sessionId = activeSessionId.value
+      currentBucket.value.messages = value
+    },
+  })
+  const loading = computed<boolean>({
+    get: () => currentBucket.value.loading,
+    set: (value) => {
+      currentBucket.value.loading = value
+    },
+  })
+  const error = computed<string>({
+    get: () => currentBucket.value.error,
+    set: (value) => {
+      currentBucket.value.error = value
+    },
+  })
   /** 余额不足（402）时显示站内恢复引导条（前往兑换 / 接入自带模型）。 */
-  const insufficientPointsMessage = ref("")
-  const loaded = ref(false)
-  const decisionLoadingId = ref<number | string | null>(null)
+  const insufficientPointsMessage = computed<string>({
+    get: () => currentBucket.value.insufficientPointsMessage,
+    set: (value) => {
+      currentBucket.value.insufficientPointsMessage = value
+    },
+  })
+  const loaded = computed<boolean>({
+    get: () =>
+      currentBucket.value.loaded &&
+      currentBucket.value.sessionId === activeSessionId.value,
+    set: (value) => {
+      currentBucket.value.loaded = value
+    },
+  })
+  const decisionLoadingId = computed<number | string | null>({
+    get: () => currentBucket.value.decisionLoadingId,
+    set: (value) => {
+      currentBucket.value.decisionLoadingId = value
+    },
+  })
   /** 仅在内部初始化/自动建会话时屏蔽 watch，不挡住用户主动切会话拦截。 */
-  const sessionSwitchLock = ref(false)
-  /** 本条消息是 /JD匹配 触发时，回合结束后需要引导用户另存。 */
-  const jdOptimizeArmed = ref(false)
-  /**
-   * 当前正在跑的流式回合。切简历或卸载时中断它：否则 reader 会继续把
-   * 增量事件写进已经换掉的会话/已经销毁的组件。
-   */
-  let activeTurn: AbortController | null = null
-  let loadSeq = 0
+  const sessionSwitchLock = computed<boolean>({
+    get: () => currentBucket.value.sessionSwitchLock,
+    set: (value) => {
+      currentBucket.value.sessionSwitchLock = value
+    },
+  })
+
   // 单条消息的赞/踩与原因标签按序串行提交，防止“点踩→立刻选原因”并发乱序或回滚覆盖最新状态。
   const feedbackSeqById = new Map<number, number>()
   const feedbackQueueById = new Map<number, Promise<void>>()
@@ -117,41 +162,51 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     confirmedFeedbackById.clear()
   }
 
+  function isActiveView(targetResumeId: number): boolean {
+    return !unmounted && options.resumeId.value === targetResumeId
+  }
+
   function isInsufficientPointsError(err: unknown): boolean {
     if (err instanceof ApiError && err.status === 402) return true
     const msg = err instanceof Error ? err.message : ""
     return msg.includes("Flow Points 不足")
   }
 
-  function beginTurn() {
-    // 同一时刻只允许一个回合：旧的先断，避免两路 delta 交错；同时作废在途的后台 load，防止旧快照覆盖新气泡。
-    activeTurn?.abort()
-    ++loadSeq
+  function isRateOrConcurrencyLimitError(err: unknown): boolean {
+    return err instanceof ApiError && err.status === 429
+  }
+
+  function beginTurn(targetResumeId: number) {
+    // 同简历同一时刻只允许一个回合：旧的先断，避免两路 delta 交错；同时作废在途的后台 load，防止旧快照覆盖新气泡。
+    const bucket = getResumeChatStreamBucket(targetResumeId)
+    abortResumeActiveTurn(targetResumeId)
+    bucket.loadSeq += 1
     const controller = new AbortController()
-    activeTurn = controller
+    setResumeActiveTurn(targetResumeId, controller)
     return controller
   }
 
-  /** 中断进行中的回合；状态清理交给调用方（reset 自己会清）。 */
-  function cancelTurn() {
-    activeTurn?.abort()
-    activeTurn = null
-    ++loadSeq
+  /** 中断指定简历进行中的回合；仅由「停止生成」或「清空对话」触发，切简历与卸载不再中断。 */
+  function cancelTurn(targetResumeId: number = options.resumeId.value) {
+    const bucket = getResumeChatStreamBucket(targetResumeId)
+    abortResumeActiveTurn(targetResumeId)
+    bucket.loadSeq += 1
   }
 
-  /** 用户主动点击「停止生成」：中断请求、体面结束当前流式气泡，并在后台与服务端对齐会话与已落库消息。 */
+  /** 用户主动点击「停止生成」：中断当前简历的请求、体面结束流式气泡，并在后台与服务端对齐消息。 */
   function stopTurn() {
-    if (!loading.value) return
     const targetResumeId = options.resumeId.value
+    const bucket = getResumeChatStreamBucket(targetResumeId)
+    if (!bucket.loading) return
     const targetSessionId = activeSessionId.value
-    cancelTurn()
-    loading.value = false
-    sessionSwitchLock.value = false
-    const last = messages.value[messages.value.length - 1]
+    cancelTurn(targetResumeId)
+    bucket.loading = false
+    bucket.sessionSwitchLock = false
+    const last = bucket.messages[bucket.messages.length - 1]
     if (last?.role === "assistant" && last.streaming) {
       last.streaming = false
       if (!last.content && !(last.tool_trace?.length)) {
-        messages.value = messages.value.slice(0, -1)
+        bucket.messages = bucket.messages.slice(0, -1)
       }
     }
     if (targetResumeId) {
@@ -161,9 +216,10 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     void load().catch(() => undefined)
   }
 
-  onBeforeUnmount(cancelTurn)
-
-  const activeSessionId = computed(() => chatStore.activeSessionId(options.resumeId.value))
+  // 组件卸载（例如切去工作台/模板库）时不再中止在途流，允许后台跑完并落库；仅屏蔽已卸载视图的页面级回调。
+  onBeforeUnmount(() => {
+    unmounted = true
+  })
 
   function upsertToolStep(assistant: ChatMessage | undefined, step: ToolStep) {
     if (!assistant) return
@@ -184,13 +240,14 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     trace.push({ ...step })
   }
 
-  /** 流式回调在发送/重新生成里完全一致，按气泡下标闭包成一份；收到 result 即刻落位，不阻塞在尾帧 billing 上。 */
+  /** 流式回调绑定到发起请求的那份简历 bucket，切到其他简历后仍精准写入原简历气泡，不串台。 */
   function streamHandlers(
+    bucket: ResumeChatStreamBucket,
     assistantIndex: number,
     controller: AbortController,
     onResultReady: (data: any) => void,
   ) {
-    const current = () => messages.value[assistantIndex]
+    const current = () => bucket.messages[assistantIndex]
     return {
       onDelta: (text: string) => {
         const assistant = current()
@@ -235,10 +292,12 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     }
   }
 
-  /** 回合落地：结果合并、回填用户消息真实 ID、耗时兜底、待回答问题、简历刷新、积分提示。 */
+  /** 回合落地：数据更新写入目标简历 bucket；弹窗/简历刷新等页面级副作用仅在仍停留在当前简历时触发。 */
   async function settleTurn(
+    bucket: ResumeChatStreamBucket,
+    targetResumeId: number,
     response: any,
-    assistant: ChatMessage,
+    assistant: ChatMessage | undefined,
     kind: TurnKind,
     startedAt: number,
     userMessage?: ChatMessage,
@@ -259,99 +318,124 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     // 兜底：后端偶发没带 timing 时用本地墙钟补齐，顶部用时不能凭空消失。
     if (assistant && !assistant.timing) assistant.timing = { total_ms: Date.now() - startedAt }
 
-    if (saved?.pending_questions?.length) options.onPendingQuestions(saved.pending_questions)
-
-    if (saved?.action_status === "pending" && jdOptimizeArmed.value) {
-      options.onJdOptimized(Number(saved.id) || null)
-      jdOptimizeArmed.value = false
+    if (response?.resolved_message) {
+      const resolved = bucket.messages.find((item) => item.id === response.resolved_message.id)
+      if (resolved) Object.assign(resolved, response.resolved_message)
     }
 
-    if (response?.resolved_message) {
-      const resolved = messages.value.find((item) => item.id === response.resolved_message.id)
-      if (resolved) Object.assign(resolved, response.resolved_message)
+    bucket.loaded = true
+
+    if (!isActiveView(targetResumeId)) {
+      if (saved?.action_status === "pending" && bucket.jdOptimizeArmed) {
+        bucket.jdOptimizeArmed = false
+      }
+      return
+    }
+
+    if (saved?.pending_questions?.length) options.onPendingQuestions(saved.pending_questions)
+
+    if (saved?.action_status === "pending" && bucket.jdOptimizeArmed) {
+      options.onJdOptimized(Number(saved.id) || null)
+      bucket.jdOptimizeArmed = false
     }
 
     if (response?.resume_data) await options.applyResumeSnapshot()
 
     const points = Number(response?.usage?.points_used || 0)
     if (points > 0) options.onPointsUsed(points, kind)
-
-    loaded.value = true
   }
 
   async function load() {
-    const seq = ++loadSeq
     const targetResumeId = options.resumeId.value
+    const bucket = getResumeChatStreamBucket(targetResumeId)
+    const seq = ++bucket.loadSeq
     clearFeedbackState()
-    error.value = ""
+    bucket.error = ""
     try {
       if (!chatStore.isLoaded(targetResumeId)) await chatStore.fetchSessions(targetResumeId)
-      if (seq !== loadSeq || options.resumeId.value !== targetResumeId) return
-      const sessionId = activeSessionId.value
+      if (seq !== bucket.loadSeq || options.resumeId.value !== targetResumeId) return
+      const sessionId = chatStore.activeSessionId(targetResumeId)
+      // 切回仍在后台流式回复中的同一会话时，保留内存里的实时流式气泡，不用服务端旧快照覆盖。
+      if (bucket.loading && bucket.sessionId === sessionId) {
+        bucket.loaded = true
+        return
+      }
       // 还没建过会话（简历刚创建）时不发请求：GET 会在后端凭空建一个空会话，
       // 会话留给第一条消息去创建，标题才能拿到内容。
       const loadedMessages = sessionId
         ? ((await getResumeChatMessagesApi(targetResumeId, sessionId)) as unknown as ChatMessage[])
         : []
-      if (seq !== loadSeq || options.resumeId.value !== targetResumeId) return
-      messages.value = loadedMessages
-      loaded.value = true
-      jdOptimizeArmed.value = false
+      if (seq !== bucket.loadSeq || options.resumeId.value !== targetResumeId) return
+      bucket.messages = loadedMessages
+      bucket.sessionId = sessionId
+      bucket.loaded = true
+      bucket.jdOptimizeArmed = false
     } catch (err: unknown) {
-      if (seq !== loadSeq || options.resumeId.value !== targetResumeId) return
-      error.value = errorMessage(err, "对话记录加载失败")
+      if (seq !== bucket.loadSeq || options.resumeId.value !== targetResumeId) return
+      bucket.error = errorMessage(err, "对话记录加载失败")
     }
   }
 
   async function send(content: string, attachments: AiChatAttachment[] = []) {
-    if (loading.value) return
     const targetResumeId = options.resumeId.value
+    const bucket = getResumeChatStreamBucket(targetResumeId)
+    if (bucket.loading) return
     if (!(await options.ensureReady())) return
     if (options.resumeId.value !== targetResumeId) return
     if (attachments.length && !options.supportsImages.value) {
-      error.value = `${IMAGE_UNSUPPORTED}发送。`
+      bucket.error = `${IMAGE_UNSUPPORTED}发送。`
       return
     }
 
     options.flushHistory()
-    let sessionId = activeSessionId.value
+    let sessionId = chatStore.activeSessionId(targetResumeId)
     if (!sessionId) {
-      sessionSwitchLock.value = true
+      bucket.sessionSwitchLock = true
       try {
         sessionId = (await chatStore.ensureSession(targetResumeId)).id
       } catch (err: unknown) {
-        options.onRestoreDraft?.(content, attachments)
-        error.value = errorMessage(err, "创建对话失败，请重试")
+        if (isActiveView(targetResumeId)) options.onRestoreDraft?.(content, attachments)
+        bucket.error = errorMessage(err, "创建对话失败，请重试")
         return
       } finally {
-        sessionSwitchLock.value = false
+        bucket.sessionSwitchLock = false
       }
       if (options.resumeId.value !== targetResumeId) return
     }
 
-    loading.value = true
-    error.value = ""
-    insufficientPointsMessage.value = ""
-    const controller = beginTurn()
-    if (isJdIntentPrompt(content)) jdOptimizeArmed.value = true
+    if (bucket.sessionId !== sessionId) bucket.messages = []
+    bucket.loading = true
+    bucket.sessionId = sessionId
+    bucket.error = ""
+    bucket.insufficientPointsMessage = ""
+    const controller = beginTurn(targetResumeId)
+    if (isJdIntentPrompt(content)) bucket.jdOptimizeArmed = true
 
     const stamp = Date.now()
     const pendingUser: ChatMessage = { id: `user-${stamp}`, role: "user", content, attachments }
     const pendingAssistant = createAssistant("chat", stamp)
-    messages.value.push(pendingUser, pendingAssistant)
-    const assistantIndex = messages.value.length - 1
+    bucket.messages.push(pendingUser, pendingAssistant)
+    const assistantIndex = bucket.messages.length - 1
 
     let settlePromise: Promise<void> | null = null
     const runSettle = (response: any) => {
       if (!settlePromise) {
-        settlePromise = settleTurn(response, messages.value[assistantIndex], "chat", stamp, pendingUser)
+        settlePromise = settleTurn(
+          bucket,
+          targetResumeId,
+          response,
+          bucket.messages[assistantIndex],
+          "chat",
+          stamp,
+          pendingUser,
+        )
       }
       return settlePromise
     }
 
     try {
       await options.beforeRequest()
-      if (controller.signal.aborted || options.resumeId.value !== targetResumeId) return
+      if (controller.signal.aborted) return
       const clientMeta = buildClientMeta(options.currentPageCount?.())
       const response = await sendResumeChatMessageStreamApi(targetResumeId, {
         content,
@@ -361,54 +445,61 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
         session_id: sessionId,
         ...(clientMeta ? { client_meta: clientMeta } : {}),
       }, {
-        ...streamHandlers(assistantIndex, controller, (data) => {
-          if (options.resumeId.value === targetResumeId) void runSettle(data)
+        ...streamHandlers(bucket, assistantIndex, controller, (data) => {
+          void runSettle(data)
         }),
         signal: controller.signal,
       })
-      if (controller.signal.aborted || options.resumeId.value !== targetResumeId) return
+      if (controller.signal.aborted) return
       await runSettle(response)
     } catch (err: unknown) {
-      if (isAbortError(err) || options.resumeId.value !== targetResumeId) return
-      const assistant = messages.value[assistantIndex]
+      if (isAbortError(err)) return
+      const assistant = bucket.messages[assistantIndex]
       if (assistant) assistant.streaming = false
-      // 一个字都没吐出来就失败：撤掉空白助手气泡；如果是余额不足/前置校验拦下（用户消息未入库），一并撤回并把草稿还给输入框。
+      // 一个字都没吐出来就失败：撤掉空白助手气泡；如果是余额不足（402）或并发/限频（429）
+      // 在入库前就拦下（用户消息未落库），一并撤回并把草稿还给输入框。
       const noReplyYet = !assistant?.content && !(assistant?.tool_trace?.length)
       if (noReplyYet) {
         const dropIds = new Set<number | string>([pendingAssistant.id])
         if (isInsufficientPointsError(err)) {
           dropIds.add(pendingUser.id)
-          insufficientPointsMessage.value = errorMessage(err, "Flow Points 余额不足，请先兑换点数或配置自带模型")
-          options.onRestoreDraft?.(content, attachments)
+          bucket.insufficientPointsMessage = errorMessage(err, "Flow Points 余额不足，请先兑换点数或配置自带模型")
+          if (isActiveView(targetResumeId)) options.onRestoreDraft?.(content, attachments)
+        } else if (isRateOrConcurrencyLimitError(err)) {
+          dropIds.add(pendingUser.id)
+          if (isActiveView(targetResumeId)) options.onRestoreDraft?.(content, attachments)
         }
-        messages.value = messages.value.filter((item) => !dropIds.has(item.id))
+        bucket.messages = bucket.messages.filter((item) => !dropIds.has(item.id))
       }
-      error.value = isSilentStreamError(err) || isInsufficientPointsError(err) ? "" : errorMessage(err, "AI 对话失败")
+      bucket.error = isSilentStreamError(err) || isInsufficientPointsError(err) ? "" : errorMessage(err, "AI 对话失败")
     } finally {
-      // 被新一轮或切简历中断时，收尾交给接管方，别覆盖它的状态。
-      if (activeTurn === controller) {
-        activeTurn = null
-        loading.value = false
+      // 被主动停止或新一轮接管时，收尾交给接管方，别覆盖它的状态。
+      if (getResumeActiveTurn(targetResumeId) === controller) {
+        setResumeActiveTurn(targetResumeId, null)
+        bucket.loading = false
         if (sessionId) {
           // 会话标题/预览/排序由后端维护（首条消息自动命名），回合结束后同步一次。
           chatStore.touchSession(targetResumeId, sessionId)
           chatStore.fetchSessions(targetResumeId, { force: true }).catch(() => undefined)
         }
-        options.onTurnEnd(sessionId)
+        if (!unmounted) options.onTurnEnd(sessionId)
       }
     }
   }
 
   async function regenerate(message?: ChatMessage, overrideContent?: string, overrideAttachments?: AiChatAttachment[]) {
-    if (loading.value) return
+    const targetResumeId = options.resumeId.value
+    const bucket = getResumeChatStreamBucket(targetResumeId)
+    if (bucket.loading) return
     if (!(await options.ensureReady())) return
+    if (options.resumeId.value !== targetResumeId) return
 
     let userIndex = -1
     if (message) {
-      userIndex = messages.value.findIndex((item) => item.id === message.id)
+      userIndex = bucket.messages.findIndex((item) => item.id === message.id)
     } else {
-      for (let index = messages.value.length - 1; index >= 0; index -= 1) {
-        if (messages.value[index]?.role === "user") {
+      for (let index = bucket.messages.length - 1; index >= 0; index -= 1) {
+        if (bucket.messages[index]?.role === "user") {
           userIndex = index
           break
         }
@@ -416,13 +507,13 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     }
     if (userIndex < 0) return
 
-    const userMessage = messages.value[userIndex]
+    const userMessage = bucket.messages[userIndex]
     if (!userMessage || userMessage.role !== "user") return
     const content = String(overrideContent ?? userMessage.content ?? "").trim()
     const attachments = overrideAttachments ? [...overrideAttachments] : [...(userMessage.attachments || [])]
     if (!content && !attachments.length) return
     if (attachments.length && !options.supportsImages.value) {
-      error.value = `${IMAGE_UNSUPPORTED}重新生成。`
+      bucket.error = `${IMAGE_UNSUPPORTED}重新生成。`
       return
     }
 
@@ -430,40 +521,48 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     const numericId = Number(userMessage.id)
     const hasPersistedMessage = Number.isFinite(numericId) && !String(userMessage.id).startsWith("user-")
     if (!hasPersistedMessage) {
-      messages.value = messages.value.slice(0, userIndex)
-      error.value = ""
+      bucket.messages = bucket.messages.slice(0, userIndex)
+      bucket.error = ""
       await send(content || "请结合我上传的图片分析简历。", attachments)
       return
     }
 
-    const targetResumeId = options.resumeId.value
     options.flushHistory()
-    loading.value = true
-    error.value = ""
-    insufficientPointsMessage.value = ""
-    const controller = beginTurn()
-    if (isJdIntentPrompt(content)) jdOptimizeArmed.value = true
+    const targetSessionId = chatStore.activeSessionId(targetResumeId)
+    bucket.loading = true
+    bucket.sessionId = targetSessionId
+    bucket.error = ""
+    bucket.insufficientPointsMessage = ""
+    const controller = beginTurn(targetResumeId)
+    if (isJdIntentPrompt(content)) bucket.jdOptimizeArmed = true
     userMessage.content = content || "请结合我上传的图片分析简历。"
     userMessage.attachments = attachments
-    messages.value = messages.value.slice(0, userIndex + 1)
+    bucket.messages = bucket.messages.slice(0, userIndex + 1)
 
     const startedAt = Date.now()
     const pendingAssistant = createAssistant("regenerate", startedAt)
-    messages.value.push(pendingAssistant)
-    const assistantIndex = messages.value.length - 1
-    const targetSessionId = activeSessionId.value
+    bucket.messages.push(pendingAssistant)
+    const assistantIndex = bucket.messages.length - 1
 
     let settlePromise: Promise<void> | null = null
     const runSettle = (response: any) => {
       if (!settlePromise) {
-        settlePromise = settleTurn(response, messages.value[assistantIndex], "regenerate", startedAt, userMessage)
+        settlePromise = settleTurn(
+          bucket,
+          targetResumeId,
+          response,
+          bucket.messages[assistantIndex],
+          "regenerate",
+          startedAt,
+          userMessage,
+        )
       }
       return settlePromise
     }
 
     try {
       await options.beforeRequest()
-      if (controller.signal.aborted || options.resumeId.value !== targetResumeId) return
+      if (controller.signal.aborted) return
       const clientMeta = buildClientMeta(options.currentPageCount?.())
       const response = await regenerateResumeChatMessageStreamApi(targetResumeId, numericId, {
         content: content || "请结合我上传的图片分析简历。",
@@ -473,47 +572,52 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
         session_id: targetSessionId,
         ...(clientMeta ? { client_meta: clientMeta } : {}),
       }, {
-        ...streamHandlers(assistantIndex, controller, (data) => {
-          if (options.resumeId.value === targetResumeId) void runSettle(data)
+        ...streamHandlers(bucket, assistantIndex, controller, (data) => {
+          void runSettle(data)
         }),
         signal: controller.signal,
       })
-      if (controller.signal.aborted || options.resumeId.value !== targetResumeId) return
+      if (controller.signal.aborted) return
       await runSettle(response)
     } catch (err: unknown) {
-      if (isAbortError(err) || options.resumeId.value !== targetResumeId) return
+      if (isAbortError(err)) return
       // 重新生成会截断后续气泡，本地状态已不可信，直接以服务端为准重载。
-      await load().catch(() => undefined)
-      if (isInsufficientPointsError(err)) {
-        insufficientPointsMessage.value = errorMessage(err, "Flow Points 余额不足，请先兑换点数或配置自带模型")
+      if (isActiveView(targetResumeId)) {
+        await load().catch(() => undefined)
       } else {
-        error.value = isSilentStreamError(err) ? "" : errorMessage(err, "重新发送失败")
+        bucket.loaded = false
+      }
+      if (isInsufficientPointsError(err)) {
+        bucket.insufficientPointsMessage = errorMessage(err, "Flow Points 余额不足，请先兑换点数或配置自带模型")
+      } else {
+        bucket.error = isSilentStreamError(err) ? "" : errorMessage(err, "重新发送失败")
       }
     } finally {
-      if (activeTurn === controller) {
-        activeTurn = null
-        loading.value = false
+      if (getResumeActiveTurn(targetResumeId) === controller) {
+        setResumeActiveTurn(targetResumeId, null)
+        bucket.loading = false
         if (targetSessionId) {
           chatStore.fetchSessions(targetResumeId, { force: true }).catch(() => undefined)
         }
-        options.onTurnEnd(targetSessionId)
+        if (!unmounted) options.onTurnEnd(targetSessionId)
       }
     }
   }
 
   async function decide(message: ChatMessage, action: "apply" | "reject", mergedResumeData?: any) {
-    if (!message?.id || decisionLoadingId.value !== null) return
     const targetResumeId = options.resumeId.value
+    const bucket = getResumeChatStreamBucket(targetResumeId)
+    if (!message?.id || bucket.decisionLoadingId !== null) return
     if (action === "apply") options.flushHistory()
     // 不提前把 action_status 改成 "applying"：否则 latestPendingId 与审阅态会立即失效、
     // 卡片闪出「已有更新版本」，且失败回滚时会清掉审阅台的勾选与微调。提交态完全由 decisionLoadingId 承载。
-    decisionLoadingId.value = message.id
-    error.value = ""
+    bucket.decisionLoadingId = message.id
+    bucket.error = ""
     try {
       // 主按钮走后端三方 rebase：先刷盘未保存的本地编辑并拿到最新 revision，防止防抖中的手改被覆盖。
       if (action === "apply") {
         await options.beforeRequest()
-        if (options.resumeId.value !== targetResumeId) return
+        if (!isActiveView(targetResumeId)) return
       }
       const response: any = await decideResumeChatChangeApi(
         targetResumeId,
@@ -522,21 +626,21 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
         mergedResumeData,
         action === "apply" ? options.currentRevision?.() : undefined,
       )
-      if (options.resumeId.value !== targetResumeId) return
       if (response?.assistant_message) Object.assign(message, response.assistant_message)
+      if (!isActiveView(targetResumeId)) return
       if (action === "apply" && response?.resume_data) await options.applyResumeSnapshot()
-      if (options.resumeId.value !== targetResumeId) return
+      if (!isActiveView(targetResumeId)) return
       options.onDecisionApplied?.(message, action, response)
     } catch (err: unknown) {
       if (isConflictError(err)) {
         // 写入撞车：先把本地同步到最新版，否则用户重试还是同一个旧版本号。
-        await options.onRevisionConflict?.()
-        error.value = "简历已在别处更新，已同步最新内容，请重新应用"
+        if (isActiveView(targetResumeId)) await options.onRevisionConflict?.()
+        bucket.error = "简历已在别处更新，已同步最新内容，请重新应用"
       } else {
-        error.value = errorMessage(err, action === "apply" ? "修改写入失败" : "取消修改失败")
+        bucket.error = errorMessage(err, action === "apply" ? "修改写入失败" : "取消修改失败")
       }
     } finally {
-      decisionLoadingId.value = null
+      bucket.decisionLoadingId = null
     }
   }
 
@@ -550,8 +654,9 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     if (!Number.isFinite(numericId) || typeof message.id === "string") return Promise.resolve()
     const targetResumeId = options.resumeId.value
     if (!targetResumeId) return Promise.resolve()
+    const bucket = getResumeChatStreamBucket(targetResumeId)
     const targetSessionId = activeSessionId.value
-    const targetLoadSeq = loadSeq
+    const targetLoadSeq = bucket.loadSeq
 
     if (!confirmedFeedbackById.has(numericId)) {
       confirmedFeedbackById.set(numericId, {
@@ -567,9 +672,9 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     message.feedback_reason = nextReason
 
     const isSameContext = () =>
-      options.resumeId.value === targetResumeId &&
+      isActiveView(targetResumeId) &&
       activeSessionId.value === targetSessionId &&
-      loadSeq === targetLoadSeq
+      bucket.loadSeq === targetLoadSeq
 
     const prev = feedbackQueueById.get(numericId) ?? Promise.resolve()
     const run = prev.then(async () => {
@@ -586,7 +691,7 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
         }
         confirmedFeedbackById.set(numericId, serverState)
         if (feedbackSeqById.get(numericId) === seq) {
-          const liveTarget = messages.value.find((item) => item.id === numericId) ?? message
+          const liveTarget = bucket.messages.find((item) => item.id === numericId) ?? message
           liveTarget.feedback_rating = serverState.rating
           liveTarget.feedback_reason = serverState.reason
         }
@@ -594,7 +699,7 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
         if (!isSameContext()) return
         if (feedbackSeqById.get(numericId) === seq) {
           const confirmed = confirmedFeedbackById.get(numericId)
-          const liveTarget = messages.value.find((item) => item.id === numericId) ?? message
+          const liveTarget = bucket.messages.find((item) => item.id === numericId) ?? message
           liveTarget.feedback_rating = confirmed?.rating ?? null
           liveTarget.feedback_reason = confirmed?.reason ?? null
           showGlobalToast(errorMessage(err, "反馈提交失败，请稍后重试"), "error")
@@ -611,53 +716,48 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
   }
 
   async function clear() {
+    const targetResumeId = options.resumeId.value
+    const bucket = getResumeChatStreamBucket(targetResumeId)
     // 清空时先断流：否则被清掉的那条气泡还会继续接收 delta。
-    cancelTurn()
+    cancelTurn(targetResumeId)
     clearFeedbackState()
-    loading.value = false
-    error.value = ""
+    bucket.loading = false
+    bucket.error = ""
     const sessionId = activeSessionId.value
     if (!sessionId) {
-      messages.value = []
-      loaded.value = true
+      bucket.messages = []
+      bucket.loaded = true
       return
     }
     try {
-      await clearResumeChatMessagesApi(options.resumeId.value, sessionId)
-      messages.value = []
-      loaded.value = true
-      chatStore.fetchSessions(options.resumeId.value, { force: true }).catch(() => undefined)
+      await clearResumeChatMessagesApi(targetResumeId, sessionId)
+      bucket.messages = []
+      bucket.loaded = true
+      chatStore.fetchSessions(targetResumeId, { force: true }).catch(() => undefined)
     } catch (err: unknown) {
-      error.value = errorMessage(err, "清除对话记录失败")
+      bucket.error = errorMessage(err, "清除对话记录失败")
     }
   }
 
   /** 面板里的「新对话」：开一条新会话（侧栏同步出现，首条消息自动命名）。 */
   async function startNewSession() {
-    if (loading.value) return
-    error.value = ""
+    const targetResumeId = options.resumeId.value
+    const bucket = getResumeChatStreamBucket(targetResumeId)
+    if (bucket.loading) return
+    bucket.error = ""
     try {
-      await chatStore.createSession(options.resumeId.value)
+      const created = await chatStore.createSession(targetResumeId)
       clearFeedbackState()
-      messages.value = []
-      loaded.value = true
+      bucket.messages = []
+      bucket.sessionId = created.id
+      bucket.loaded = true
     } catch (err: unknown) {
-      error.value = errorMessage(err, "新建对话失败，请重试")
+      bucket.error = errorMessage(err, "新建对话失败，请重试")
     }
   }
 
-  /** 切换到另一份简历时清空本地状态（组件不会重新挂载）。 */
+  /** 切换到另一份简历时仅清理视图级临时反馈队列：保留原简历在后台继续接收流式回复。 */
   function reset() {
-    // 先断流：否则进行中的回合会把增量写进刚清空的消息列表。
-    cancelTurn()
-    messages.value = []
-    loading.value = false
-    loaded.value = false
-    error.value = ""
-    insufficientPointsMessage.value = ""
-    decisionLoadingId.value = null
-    sessionSwitchLock.value = false
-    jdOptimizeArmed.value = false
     clearFeedbackState()
   }
 

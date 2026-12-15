@@ -1,5 +1,6 @@
 import { defineStore } from "pinia"
 import { ref } from "vue"
+import { forgetResumeChatStream } from "@/stores/chatStream"
 import {
   createResumeChatSessionApi,
   deleteResumeChatSessionApi,
@@ -131,6 +132,7 @@ export const useChatStore = defineStore("chat", () => {
 
   /** 丢掉某份简历的缓存（简历被删除后调用）。 */
   function forgetResume(resumeId: number) {
+    forgetResumeChatStream(resumeId)
     const nextSessions = { ...sessionsByResume.value }
     delete nextSessions[resumeId]
     sessionsByResume.value = nextSessions

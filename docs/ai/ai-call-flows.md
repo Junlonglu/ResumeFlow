@@ -44,7 +44,7 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
 
 ### 2.1 前端
 
-1. 入口组件 `ResumeAiChatPanel.vue` 是纯展示组件，只 emit `send/regenerate/confirm/reject/clear`；真正的调用在父级 `ResumeEditor.vue`（`sendChatMessage` / `regenerateChatMessage`）。
+1. 入口组件 `ResumeAiChatPanel.vue` 是纯展示组件，只 emit `send/regenerate/confirm/reject/clear`；真正的调用在父级 `ResumeEditor.vue`（`sendChatMessage` / `regenerateChatMessage`），流式状态按 `resumeId` 隔离存放在 `frontend/src/stores/chatStream.ts`，同简历串行互斥，切换到另一份简历或离开编辑器页面时后台继续收流并落库。
 2. API 层 `frontend/src/api/ai.ts`：
    - `sendResumeChatMessageStreamApi` → `POST /api/ai/resume-chat/{id}/messages/stream`
    - `regenerateResumeChatMessageStreamApi` → `.../messages/{message_id}/regenerate/stream`
@@ -53,7 +53,7 @@ backend (FastAPI, :8000)                      ai-service (Express+pi-agent, :830
 
 ### 2.2 backend（backend/app/api/ai/ + services/ai_chat_service.py）
 
-1. 路由 `resume_chat_send_stream`（`api/ai/chat.py`）→ `stream_ai_service_chat`（`ai_chat_service.py`）：
+1. 路由 `resume_chat_send_stream` / `resume_chat_regenerate_stream`（`api/ai/chat.py`）先做每分钟限频与 Redis 在途并发保护（同简历上限 `1`、单用户跨简历上限 `AI_CHAT_MAX_CONCURRENT_PER_USER`，默认 `2`，流结束或断连 `finally` 释放）→ `stream_ai_service_chat`（`ai_chat_service.py`）：
    - `get_or_create_chat_session` 建/取会话，用户消息落库（`ai_chat_messages` 表）
    - `plan_sync_compaction` / `compact_chat_context_sync`（`ai_chat/compaction.py`）在超预算时先推送 `phase: "compacting"` 并同步增量压缩旧历史
    - `build_ai_service_context` 拼装简历全文、字段清单、结构化摘要、未压缩历史与待确认变更快照

@@ -6,10 +6,11 @@ import asyncio
 import json
 import logging
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 
 from app.core.config import settings
 from app.core.exceptions import AppException
@@ -90,10 +91,11 @@ async def _with_sse_keepalive(
         await _close_async_iter(frames)
 
 
-def _sse_stream_response(iterator) -> StreamingResponse:
+def _sse_stream_response(iterator, *, background: BackgroundTask | None = None) -> StreamingResponse:
     return StreamingResponse(
         _with_sse_keepalive(iterator),
         media_type="text/event-stream",
+        background=background,
         headers={
             "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",
@@ -124,6 +126,7 @@ def _relay_sse_events(
     *,
     context: str,
     fallback_message: str = "AI 对话处理失败，请稍后重试",
+    on_close: Callable[[], None] | None = None,
 ) -> StreamingResponse:
     async def iterator():
         try:
@@ -132,9 +135,16 @@ def _relay_sse_events(
         except Exception as exc:  # defensive: never let a relay failure surface as a raw 500
             yield _format_sse_stream_error(exc, context=context, fallback_message=fallback_message)
         finally:
-            await _close_async_iter(events)
+            try:
+                await _close_async_iter(events)
+            finally:
+                if callable(on_close):
+                    await asyncio.to_thread(on_close)
 
-    return _sse_stream_response(iterator())
+    # 双重兜底：iterator.finally 负责流结束/早退时即时释放；BackgroundTask 防止
+    # 客户端在尚未进入迭代器前断连导致未启动的生成器跳过 finally（on_close 需幂等）。
+    background = BackgroundTask(on_close) if callable(on_close) else None
+    return _sse_stream_response(iterator(), background=background)
 
 
 def _ai_service_stream_response(
@@ -146,6 +156,7 @@ def _ai_service_stream_response(
     session_id: int | None = None,
     user_model_id: int | None = None,
     client_meta: dict[str, Any] | None = None,
+    on_close: Callable[[], None] | None = None,
 ) -> StreamingResponse:
     """代理对话回合到 AI 服务，只传原始 ID，避免将请求级 ORM 实例带入长流。"""
     events = stream_ai_service_chat(
@@ -162,6 +173,7 @@ def _ai_service_stream_response(
         events,
         context=f"chat:user={user_id}:resume={resume_id}",
         fallback_message="AI 对话处理失败，请稍后重试",
+        on_close=on_close,
     )
 
 

@@ -584,11 +584,12 @@ onBeforeUnmount(() => {
   editor.setCurrentSection("basics")
 })
 
-// 侧栏切换会话：只换消息数组，不重挂整个编辑器。流式回合进行中不允许切走，
-// 否则增量事件会写进另一条会话的气泡里。必须先拦 chatLoading 再看内部建会话锁。
+// 侧栏切换会话：只换消息数组，不重挂整个编辑器。同简历流式回合进行中不允许切走，
+// 否则增量事件会写进另一条会话的气泡里。跨简历切换由 watch(resumeId) 负责，不触发同简历拦截。
 let revertingSession = false
-watch(activeSessionId, async (next, prev) => {
+watch([resumeId, activeSessionId], async ([nextResume, next], [prevResume, prev]) => {
   if (revertingSession) return
+  if (nextResume !== prevResume) return
   if (!next || next === prev) return
   if (chatLoading.value) {
     revertingSession = true

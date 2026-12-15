@@ -29,6 +29,7 @@ import WorkspaceUserMenu from "@/components/layout/WorkspaceUserMenu.vue"
 import ConfirmPopover from "@/components/ui/dialog/ConfirmPopover.vue"
 import { SIDEBAR_PAGE_SIZE, useResumeStore } from "@/stores/resume"
 import { useChatStore } from "@/stores/chat"
+import { isResumeChatStreaming, isResumeSessionStreaming } from "@/stores/chatStream"
 import { useUserStore } from "@/stores/user"
 import { useWorkspaceBridge } from "@/composables/useWorkspaceBridge"
 import { useWorkspaceDrawer } from "@/composables/useWorkspaceDrawer"
@@ -321,6 +322,10 @@ async function openSession(resumeId: number, sessionId: number) {
     closeDrawer()
     return
   }
+  if (isResumeChatStreaming(resumeId) && chatStore.activeSessionId(resumeId) !== sessionId) {
+    showGlobalToast("该简历正在回复中，请先停止或等待回复完成后再切换对话", "error")
+    return
+  }
   await flushSave()
   chatStore.setActiveSession(resumeId, sessionId)
   closeDrawer()
@@ -330,6 +335,10 @@ async function openSession(resumeId: number, sessionId: number) {
 
 async function newSession(resumeId: number) {
   if (creatingSessionFor.value === resumeId) return
+  if (isResumeChatStreaming(resumeId)) {
+    showGlobalToast("该简历正在回复中，请先停止或等待回复完成后再新建对话", "error")
+    return
+  }
   creatingSessionFor.value = resumeId
   try {
     await flushSave()
@@ -398,6 +407,10 @@ const deleteOpen = computed({
 })
 
 function askRemoveSession(event: MouseEvent, resumeId: number, session: AiChatSession) {
+  if (isResumeSessionStreaming(resumeId, session.id)) {
+    showGlobalToast("该对话正在回复中，请先停止或等待回复完成后再删除", "error")
+    return
+  }
   // 锚到整行而不是删除按钮：鼠标移开后按钮会隐藏，用按钮当锚点会量到 0
   const trigger = event.currentTarget as HTMLElement | null
   const row = trigger?.closest("[data-session-row]") as HTMLElement | null
@@ -428,6 +441,10 @@ async function confirmDelete() {
   pendingDelete.value = null
 
   if (target.kind === "session" && target.sessionId) {
+    if (isResumeSessionStreaming(target.resumeId, target.sessionId)) {
+      showGlobalToast("该对话正在回复中，请先停止或等待回复完成后再删除", "error")
+      return
+    }
     try {
       await chatStore.removeSession(target.resumeId, target.sessionId)
     } catch {
@@ -668,6 +685,13 @@ async function commitRename(resumeId: number, sessionId: number) {
                    全文只走 aria-label 这个语义出口，视觉上不再有气泡；要读全文点开简历，编辑器顶栏是完整标题。 -->
               <span class="block truncate text-[13.5px] font-medium leading-5">{{ item.title || "无标题简历" }}</span>
             </span>
+            <span
+              v-if="isResumeChatStreaming(item.id)"
+              class="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500"
+              role="status"
+              title="AI 正在回复中"
+              aria-label="AI 正在回复中"
+            ></span>
           </button>
           <!-- 时间戳与右侧动作在 flex 中互斥显隐（静止显示当前简历时间并与子行右缘对齐；
                hover / focus-within / 触屏切换到操作按钮），标题自然截断，绝不重叠文字。 -->

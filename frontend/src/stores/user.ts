@@ -1,5 +1,6 @@
 import { defineStore } from "pinia"
 import { loginApi, meApi } from "@/api/auth"
+import { resetAllResumeChatStreams } from "@/stores/chatStream"
 import type { UserInfo } from "@/types/user"
 
 export const useUserStore = defineStore("user", {
@@ -15,6 +16,7 @@ export const useUserStore = defineStore("user", {
       localStorage.setItem("vitaflow_token", data.access_token)
     },
     logout() {
+      resetAllResumeChatStreams()
       this.token = ""
       this.userInfo = null
       localStorage.removeItem("vitaflow_token")

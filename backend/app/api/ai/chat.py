@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
@@ -14,7 +16,11 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.response import success
 from app.core.security import get_current_user
-from app.core.throttle import enforce_rate_limit
+from app.core.throttle import (
+    acquire_concurrency_slot,
+    enforce_rate_limit,
+    release_concurrency_slot,
+)
 from app.models.user import User
 from app.schemas.ai_chat import (
     AiChatDecisionRequest,
@@ -136,6 +142,42 @@ def resume_chat_messages(
     )
 
 
+def _acquire_ai_chat_concurrency_guard(user_id: int, resume_id: int) -> Callable[[], None]:
+    """申请同简历互斥（1）+ 单用户跨简历并发上限槽位；第二把失败时回滚第一把。"""
+    ttl = settings.ai_chat_concurrency_ttl_seconds
+    resume_lease = acquire_concurrency_slot(
+        "ai_chat_resume",
+        f"{user_id}:{resume_id}",
+        limit=1,
+        ttl_seconds=ttl,
+        message="当前简历已有正在进行的 AI 对话，请等待回复完成或先停止生成",
+    )
+    try:
+        max_per_user = settings.ai_chat_max_concurrent_per_user
+        user_lease = acquire_concurrency_slot(
+            "ai_chat_user",
+            str(user_id),
+            limit=max_per_user,
+            ttl_seconds=ttl,
+            message=f"同时进行的 AI 对话已达上限（最多 {max_per_user} 个），请等待其他对话完成后再试",
+        )
+    except Exception:
+        release_concurrency_slot(resume_lease)
+        raise
+
+    released = False
+
+    def release() -> None:
+        nonlocal released
+        if released:
+            return
+        released = True
+        release_concurrency_slot(user_lease)
+        release_concurrency_slot(resume_lease)
+
+    return release
+
+
 @router.post("/resume-chat/{resume_id}/messages/stream")
 def resume_chat_send_stream(
     resume_id: int,
@@ -158,16 +200,22 @@ def resume_chat_send_stream(
 
         return _sse_stream_response(empty_message())
     attachments = [item.model_dump() for item in payload.attachments]
-    return _ai_service_stream_response(
-        current_user.id,
-        resume.id,
-        content,
-        attachments,
-        payload.model_config_id,
-        payload.session_id,
-        payload.user_model_id,
-        payload.client_meta,
-    )
+    release_slots = _acquire_ai_chat_concurrency_guard(current_user.id, resume.id)
+    try:
+        return _ai_service_stream_response(
+            current_user.id,
+            resume.id,
+            content,
+            attachments,
+            payload.model_config_id,
+            payload.session_id,
+            payload.user_model_id,
+            payload.client_meta,
+            on_close=release_slots,
+        )
+    except Exception:
+        release_slots()
+        raise
 
 
 @router.post("/resume-chat/{resume_id}/messages/{message_id}/regenerate/stream")
@@ -186,24 +234,30 @@ def resume_chat_regenerate_stream(
         message="AI 对话请求过于频繁，请稍后再试",
     )
     resume = _pkg_attr("get_resume", get_resume)(db, current_user.id, resume_id)
-    events = stream_ai_service_regenerate(
-        current_user.id,
-        resume.id,
-        message_id,
-        override_content=payload.content if payload and payload.content is not None else None,
-        override_attachments=[item.model_dump() for item in payload.attachments]
-        if payload and payload.attachments is not None
-        else None,
-        model_config_id=payload.model_config_id if payload else None,
-        session_id=payload.session_id if payload else None,
-        user_model_id=payload.user_model_id if payload else None,
-        client_meta=payload.client_meta if payload else None,
-    )
-    return _relay_sse_events(
-        events,
-        context=f"regenerate:user={current_user.id}:resume={resume.id}:message={message_id}",
-        fallback_message="AI 对话处理失败，请稍后重试",
-    )
+    release_slots = _acquire_ai_chat_concurrency_guard(current_user.id, resume.id)
+    try:
+        events = stream_ai_service_regenerate(
+            current_user.id,
+            resume.id,
+            message_id,
+            override_content=payload.content if payload and payload.content is not None else None,
+            override_attachments=[item.model_dump() for item in payload.attachments]
+            if payload and payload.attachments is not None
+            else None,
+            model_config_id=payload.model_config_id if payload else None,
+            session_id=payload.session_id if payload else None,
+            user_model_id=payload.user_model_id if payload else None,
+            client_meta=payload.client_meta if payload else None,
+        )
+        return _relay_sse_events(
+            events,
+            context=f"regenerate:user={current_user.id}:resume={resume.id}:message={message_id}",
+            fallback_message="AI 对话处理失败，请稍后重试",
+            on_close=release_slots,
+        )
+    except Exception:
+        release_slots()
+        raise
 
 
 @router.post("/resume-chat/{resume_id}/messages/{message_id}/decision")

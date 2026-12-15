@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
+import uuid
+from dataclasses import dataclass
 
 from app.core.config import settings
 from app.core.redis import redis_client
@@ -113,3 +116,86 @@ def enforce_rate_limit(
 
     if hit(scope, identity, limit, window_seconds):
         raise AppException(message, 429)
+
+
+_CONCURRENCY_ACQUIRE_LUA = """
+local key = KEYS[1]
+local ttl_seconds = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+local token = ARGV[3]
+local key_ttl = tonumber(ARGV[4])
+local t = redis.call('TIME')
+local now = tonumber(t[1]) + tonumber(t[2]) / 1000000
+local expires_at = now + ttl_seconds
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
+local active = redis.call('ZCARD', key)
+if active >= limit then
+    return 0
+end
+redis.call('ZADD', key, expires_at, token)
+redis.call('EXPIRE', key, key_ttl)
+return 1
+"""
+
+
+@dataclass(frozen=True)
+class ConcurrencyLease:
+    """单个在途并发槽位的租约句柄；释放时按 token 精准移除，幂等且不误删其他请求。"""
+
+    key: str
+    token: str
+    acquired: bool = False
+
+
+def acquire_concurrency_slot(
+    scope: str,
+    identity: str,
+    *,
+    limit: int,
+    ttl_seconds: int,
+    message: str = "当前已有进行中的请求，请稍后再试",
+) -> ConcurrencyLease:
+    """申请一个基于 Redis ZSET 的在途并发槽位；超限抛 429，Redis 故障时 fail-open。
+
+    每个在途请求以唯一 token 写入 ZSET，score 为过期时间戳：
+    - 申请前先清理已过期成员，进程异常退出也能自动自愈；
+    - 释放时只删除自己的 token，避免计数错减或误删同用户其他在途请求。
+    """
+    from app.core.exceptions import AppException
+
+    key = _key(f"concurrency:{scope}", identity)
+    token = uuid.uuid4().hex
+    ttl = max(int(ttl_seconds), 1)
+    key_ttl = ttl + 60
+    try:
+        eval_fn = getattr(redis_client, "eval", None)
+        if callable(eval_fn):
+            ok = int(eval_fn(_CONCURRENCY_ACQUIRE_LUA, 1, key, ttl, int(limit), token, key_ttl) or 0)
+        else:
+            now = time.time()
+            expires_at = now + ttl
+            redis_client.zremrangebyscore(key, "-inf", now)
+            active = int(redis_client.zcard(key) or 0)
+            if active >= int(limit):
+                ok = 0
+            else:
+                redis_client.zadd(key, {token: expires_at})
+                redis_client.expire(key, key_ttl)
+                ok = 1
+    except Exception:
+        logger.warning("申请在途并发槽位失败（fail-open）：scope=%s", scope, exc_info=True)
+        return ConcurrencyLease(key=key, token=token, acquired=False)
+
+    if ok != 1:
+        raise AppException(message, 429)
+    return ConcurrencyLease(key=key, token=token, acquired=True)
+
+
+def release_concurrency_slot(lease: ConcurrencyLease | None) -> None:
+    """释放已申请的在途并发槽位；未成功占位或 Redis 异常时静默兜底。"""
+    if lease is None or not lease.acquired:
+        return
+    try:
+        redis_client.zrem(lease.key, lease.token)
+    except Exception:
+        logger.warning("释放在途并发槽位失败：key=%s", lease.key, exc_info=True)

@@ -117,6 +117,10 @@ class Settings(BaseSettings):
     rate_limit_ai_chat_per_min: int = Field(default=30, ge=1, le=600)
     rate_limit_ai_feedback_per_min: int = Field(default=60, ge=1, le=600)
     rate_limit_ai_task_per_min: int = Field(default=10, ge=1, le=300)
+    # AI 对话在途并发保护：同简历固定串行（1），单用户跨简历总并发默认上限 2；
+    # 租约 TTL 防止进程异常退出导致槽位永久死锁，应覆盖单个长回合最大时长。
+    ai_chat_max_concurrent_per_user: int = Field(default=2, ge=1, le=20)
+    ai_chat_concurrency_ttl_seconds: int = Field(default=600, ge=60, le=3600)
 
     # ---- 生命周期清扫（M3）----
     # 非终态必须有租约：任务建好后超过 lease 仍未结算，视为执行方已失联。

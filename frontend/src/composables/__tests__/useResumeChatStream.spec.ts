@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { computed, defineComponent, h } from "vue"
+import { computed, defineComponent, h, ref } from "vue"
 import { flushPromises, mount } from "@vue/test-utils"
 
 import {
@@ -8,11 +8,19 @@ import {
   sendResumeChatMessageStreamApi,
   submitResumeChatFeedbackApi,
 } from "@/api/ai"
+import { ApiError } from "@/api/request"
 import { useResumeChatStream, type ResumeChatStreamOptions } from "@/composables/useResumeChatStream"
+import {
+  isResumeChatStreaming,
+  isResumeSessionStreaming,
+  resetAllResumeChatStreams,
+} from "@/stores/chatStream"
+
+const mockActiveSessionByResume = ref<Record<number, number | null>>({})
 
 vi.mock("@/stores/chat", () => ({
   useChatStore: () => ({
-    activeSessionId: () => 1,
+    activeSessionId: (resumeId: number) => mockActiveSessionByResume.value[resumeId] ?? 1,
     isLoaded: () => true,
     fetchSessions: vi.fn(async () => undefined),
     ensureSession: vi.fn(async () => ({ id: 1 })),
@@ -96,48 +104,126 @@ function mountStream(options: ResumeChatStreamOptions = createOptions()) {
   return { stream, wrapper }
 }
 
-describe("useResumeChatStream cancellation", () => {
+describe("useResumeChatStream cancellation and background continuation", () => {
   beforeEach(() => {
+    resetAllResumeChatStreams()
+    mockActiveSessionByResume.value = {}
     vi.mocked(sendResumeChatMessageStreamApi).mockReset()
+    vi.mocked(getResumeChatMessagesApi).mockReset()
   })
 
-  it("aborts the in-flight turn when the component unmounts", async () => {
+  it("keeps the in-flight turn running in background when the component unmounts without firing view callbacks", async () => {
     let signal: AbortSignal | undefined
+    let capturedCallbacks: StreamCallbacksStub | undefined
+    let resolveStream!: (value: unknown) => void
     mockSendStream((callbacks) => {
       signal = callbacks?.signal
-      return pendingUntilAborted(callbacks)
+      capturedCallbacks = callbacks
+      return new Promise((resolve) => {
+        resolveStream = resolve
+      })
     })
 
-    const { stream, wrapper } = mountStream()
-    void stream.send("帮我看看简历")
+    const onPendingQuestions = vi.fn()
+    const applyResumeSnapshot = vi.fn(async () => undefined)
+    const { stream, wrapper } = mountStream({
+      ...createOptions(),
+      onPendingQuestions,
+      applyResumeSnapshot,
+    })
+    const sendPromise = stream.send("帮我看看简历")
     await flushPromises()
     expect(signal?.aborted).toBe(false)
+    expect(isResumeChatStreaming(7)).toBe(true)
 
     wrapper.unmount()
     await flushPromises()
 
-    expect(signal?.aborted).toBe(true)
-    expect(stream.error.value, "主动取消不该弹错误").toBe("")
-  })
+    expect(signal?.aborted).toBe(false)
+    expect(isResumeChatStreaming(7)).toBe(true)
 
-  it("aborts and clears state when switching resumes", async () => {
-    let signal: AbortSignal | undefined
-    mockSendStream((callbacks) => {
-      signal = callbacks?.signal
-      return pendingUntilAborted(callbacks)
+    capturedCallbacks?.onDelta?.("后台继续生成完成")
+    resolveStream({
+      user_message_id: 11,
+      assistant_message: {
+        id: 12,
+        role: "assistant",
+        content: "后台继续生成完成",
+        pending_questions: [{ id: "q1", question: "目标岗位？", options: ["后端"] }],
+      },
+      resume_data: { basics: { name: "更新后" } },
     })
-
-    const { stream } = mountStream()
-    void stream.send("帮我把项目经历写具体一点")
+    await sendPromise
     await flushPromises()
 
+    expect(isResumeChatStreaming(7)).toBe(false)
+    expect(onPendingQuestions).not.toHaveBeenCalled()
+    expect(applyResumeSnapshot).not.toHaveBeenCalled()
+  })
+
+  it("keeps resume A streaming in background when switching to resume B and restores live bubbles on switch back", async () => {
+    const activeResumeId = ref(7)
+    const signalsByResume = new Map<number, AbortSignal | undefined>()
+    const callbacksByResume = new Map<number, StreamCallbacksStub | undefined>()
+    const resolversByResume = new Map<number, (value: unknown) => void>()
+
+    vi.mocked(sendResumeChatMessageStreamApi).mockImplementation(
+      ((resumeId: number, _payload: unknown, callbacks?: StreamCallbacksStub) => {
+        signalsByResume.set(resumeId, callbacks?.signal)
+        callbacksByResume.set(resumeId, callbacks)
+        return new Promise((resolve) => {
+          resolversByResume.set(resumeId, resolve)
+        })
+      }) as unknown as typeof sendResumeChatMessageStreamApi,
+    )
+
+    const { stream } = mountStream({
+      ...createOptions(),
+      resumeId: computed(() => activeResumeId.value),
+    })
+
+    const sendA = stream.send("优化简历 A")
+    await flushPromises()
+    expect(stream.loading.value).toBe(true)
+    expect(isResumeChatStreaming(7)).toBe(true)
+
+    // 切到简历 8：简历 7 的流不应被中断，且简历 8 可独立发消息。
+    activeResumeId.value = 8
     stream.reset()
     await flushPromises()
 
-    expect(signal?.aborted).toBe(true)
-    expect(stream.messages.value).toEqual([])
+    expect(signalsByResume.get(7)?.aborted).toBe(false)
     expect(stream.loading.value).toBe(false)
-    expect(stream.error.value).toBe("")
+    expect(stream.messages.value).toEqual([])
+
+    const sendB = stream.send("优化简历 B")
+    await flushPromises()
+    expect(stream.loading.value).toBe(true)
+    expect(isResumeChatStreaming(8)).toBe(true)
+
+    // 简历 7 后台吐字，不应串台到当前正在看的简历 8。
+    callbacksByResume.get(7)?.onDelta?.("简历A后台增量")
+    expect(stream.messages.value[stream.messages.value.length - 1]?.content).toBe("")
+
+    // 切回简历 7 并触发 load()：正在后台流式输出中的气泡必须保留，不发 GET 覆盖。
+    activeResumeId.value = 7
+    stream.reset()
+    await stream.load()
+    expect(getResumeChatMessagesApi).not.toHaveBeenCalled()
+    expect(stream.loading.value).toBe(true)
+    expect(stream.messages.value[stream.messages.value.length - 1]?.content).toBe("简历A后台增量")
+
+    // 主动停止简历 7，不应影响简历 8 的后台流。
+    stream.stopTurn()
+    expect(signalsByResume.get(7)?.aborted).toBe(true)
+    expect(signalsByResume.get(8)?.aborted).toBe(false)
+    expect(isResumeChatStreaming(7)).toBe(false)
+    expect(isResumeChatStreaming(8)).toBe(true)
+
+    resolversByResume.get(7)?.({})
+    resolversByResume.get(8)?.({ assistant_message: { id: 88, role: "assistant", content: "简历B完成" } })
+    await Promise.all([sendA, sendB])
+    expect(isResumeChatStreaming(8)).toBe(false)
   })
 
   it("clears the abort controller after a normal turn so later turns are unaffected", async () => {
@@ -156,9 +242,83 @@ describe("useResumeChatStream cancellation", () => {
     expect(signals[1]).not.toBe(signals[0])
     expect(stream.error.value).toBe("")
   })
+
+  it("marks loaded false when active session changes away from cached bucket session", async () => {
+    mockActiveSessionByResume.value = { 7: 101 }
+    vi.mocked(getResumeChatMessagesApi).mockResolvedValueOnce([
+      { id: 1, role: "assistant", content: "会话 101 消息" },
+    ] as unknown as Awaited<ReturnType<typeof getResumeChatMessagesApi>>)
+
+    const { stream, wrapper } = mountStream()
+    await stream.load()
+    expect(stream.loaded.value).toBe(true)
+    expect(stream.messages.value).toHaveLength(1)
+
+    // 模拟卸载编辑器后从侧栏切换到同一简历的另一条会话再重新挂载。
+    wrapper.unmount()
+    mockActiveSessionByResume.value = { 7: 102 }
+    const remounted = mountStream()
+    expect(remounted.stream.loaded.value).toBe(false)
+    expect(remounted.stream.messages.value).toEqual([])
+
+    // 切到会话 102 后尚未 load() 就抢发消息，旧会话 101 的缓存消息不能混入新会话。
+    mockSendStream(() =>
+      Promise.resolve({
+        user_message_id: 301,
+        assistant_message: { id: 302, role: "assistant", content: "会话 102 新回复" },
+      }),
+    )
+    await remounted.stream.send("新会话首条消息")
+    expect(remounted.stream.messages.value.map((item) => item.content)).toEqual([
+      "新会话首条消息",
+      "会话 102 新回复",
+    ])
+  })
+
+  it("drops unsaved user bubble and restores draft when backend rejects with HTTP 429", async () => {
+    mockSendStream(() => Promise.reject(new ApiError("同时进行的 AI 对话已达上限（最多 2 个）", 429)))
+    const onRestoreDraft = vi.fn()
+    const { stream } = mountStream({
+      ...createOptions(),
+      onRestoreDraft,
+    })
+
+    await stream.send("请帮我优化这段经历", [])
+
+    expect(stream.messages.value).toEqual([])
+    expect(onRestoreDraft).toHaveBeenCalledWith("请帮我优化这段经历", [])
+    expect(stream.error.value).toContain("已达上限")
+  })
+
+  it("reports streaming per session via isResumeSessionStreaming", async () => {
+    mockActiveSessionByResume.value = { 7: 101 }
+    let resolveStream!: (value: unknown) => void
+    mockSendStream(
+      () =>
+        new Promise((resolve) => {
+          resolveStream = resolve
+        }),
+    )
+
+    const { stream } = mountStream()
+    const sendPromise = stream.send("正在流式输出")
+    await flushPromises()
+
+    expect(isResumeSessionStreaming(7, 101)).toBe(true)
+    expect(isResumeSessionStreaming(7, 102)).toBe(false)
+    expect(isResumeSessionStreaming(8, 101)).toBe(false)
+
+    resolveStream({ assistant_message: { id: 9, role: "assistant", content: "完成" } })
+    await sendPromise
+    expect(isResumeSessionStreaming(7, 101)).toBe(false)
+  })
 })
 
 describe("isAbortError wiring", () => {
+  beforeEach(() => {
+    resetAllResumeChatStreams()
+  })
+
   it("silently absorbs AbortError thrown from the stream without setting an error banner", async () => {
     mockSendStream((callbacks) => {
       expect(callbacks?.signal).toBeInstanceOf(AbortSignal)
@@ -185,6 +345,7 @@ describe("decide · 应用提案前刷盘与参数透传", () => {
   })
 
   beforeEach(() => {
+    resetAllResumeChatStreams()
     vi.mocked(decideResumeChatChangeApi).mockReset()
     vi.mocked(decideResumeChatChangeApi).mockImplementation(async (_resumeId, _msgId, action, merged) => ({
       assistant_message: { id: 5, action_status: action === "apply" ? "applied" : "rejected" },
@@ -254,6 +415,7 @@ describe("decide · 应用提案前刷盘与参数透传", () => {
 
 describe("submitFeedback · 按消息串行排队防并发覆盖", () => {
   beforeEach(() => {
+    resetAllResumeChatStreams()
     vi.mocked(submitResumeChatFeedbackApi).mockReset()
   })
 
