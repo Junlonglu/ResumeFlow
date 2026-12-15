@@ -184,6 +184,17 @@ class ObjectNameTest(unittest.TestCase):
 
         self.assertTrue(result["object_name"].startswith("ai-chat/9_"))
         self.assertTrue(result["object_name"].endswith(".webp"))
+        self.assertTrue(result["url"].startswith(f"/api/files/{result['object_name']}?"))
+        self.assertIn("sig=", result["url"])
+        self.assertIn("exp=", result["url"])
+
+    def test_sign_private_url_normalizes_legacy_absolute_proxy_url(self):
+        signed = svc.sign_private_url(
+            "http://127.0.0.1:8000/api/files/ai-chat/9_old.png",
+            "ai-chat/9_old.png",
+        )
+        self.assertTrue(signed.startswith("/api/files/ai-chat/9_old.png?"))
+        self.assertIn("sig=", signed)
 
     def test_announcement_object_name_has_no_owner(self):
         # 公告图对外公开，对象名里不带 user id。

@@ -103,7 +103,8 @@ def _provider() -> str:
 
 
 def _proxy_url(object_name: str) -> str:
-    return f"{settings.pdf_base_url.rstrip('/')}/api/files/{object_name}"
+    # 返回同源相对路径：开发走 Vite 代理、生产走 Nginx 反代，不绑死 pdf_base_url（容器内为 127.0.0.1:8000）。
+    return f"/api/files/{object_name}"
 
 
 def _public_url(object_name: str) -> str:
@@ -335,10 +336,15 @@ def sign_private_url(url: str, object_name: str) -> str:
     """给私有对象 URL 补上短签名；非私有对象原样返回。
 
     序列化路径（上传响应、历史消息）都过这里，所以浏览器拿到的永远是「只对这张图、
-    几小时内有效」的凭据，而不是一整个登录态。
+    几小时内有效」的凭据，而不是一整个登录态。历史消息若落库了旧的绝对代理地址
+    （如 `http://127.0.0.1:8000/api/files/...`），在这里统一收敛为同源相对路径。
     """
     if not url or not is_private_object_name(object_name):
         return url
+    marker = "/api/files/"
+    marker_idx = url.find(marker)
+    if marker_idx > 0:
+        url = url[marker_idx:]
     return append_signature(url, object_name)
 
 
