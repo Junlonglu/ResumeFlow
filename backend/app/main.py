@@ -37,6 +37,7 @@ from app.core.response import success
 from app.core.security import InsecureJwtSecretError, validate_jwt_secret
 from app.core.startup_checks import StartupContractError, run_startup_checks
 from app.services.maintenance_service import sweeper
+from app.services.pdf_export_service import shutdown_pdf_renderer
 
 
 configure_logging()
@@ -82,6 +83,10 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         await sweeper.stop()
+        try:
+            shutdown_pdf_renderer()
+        except Exception:
+            logger.warning("关闭 PDF 渲染浏览器失败", exc_info=True)
         try:
             engine.dispose()
         except Exception:

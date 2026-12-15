@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import atexit
 import base64
 import hashlib
 import importlib.metadata
 import json
 import logging
 import os
+import queue
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from threading import Lock, Semaphore
+from threading import Event, Lock, Semaphore, Thread
 from typing import Iterator, Union
 from urllib.parse import unquote, urlparse
 from uuid import uuid4
@@ -366,13 +368,45 @@ def _render_pdf_with_weasyprint(html: str, file_path: Path) -> None:
     HTML(string=html, base_url=settings.pdf_base_url, url_fetcher=_pdf_url_fetcher).write_pdf(str(file_path))
 
 
-def _render_pdf_with_chromium(html: str, file_path: Path) -> None:
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError as exc:
-        raise RuntimeError("Playwright is not installed") from exc
+# 每渲染一定次数后主动重建常驻 Chromium，防止长时间运行累积内存膨胀。
+_CHROMIUM_MAX_RENDERS_PER_BROWSER = 100
 
-    launch_options = {
+_WAIT_ASSETS_JS = f"""async () => {{
+    const waitAssets = (async () => {{
+        if (document.fonts && document.fonts.ready) {{
+            await document.fonts.ready;
+        }}
+        const imgs = Array.from(document.images || []);
+        await Promise.all(imgs.map((img) => {{
+            if (img.complete) {{
+                return typeof img.decode === "function" ? img.decode().catch(() => undefined) : Promise.resolve();
+            }}
+            return new Promise((resolve) => {{
+                img.addEventListener("load", resolve, {{ once: true }});
+                img.addEventListener("error", resolve, {{ once: true }});
+            }});
+        }}));
+    }})();
+    const timeoutMs = {PDF_RESOURCE_TIMEOUT * 1000};
+    await Promise.race([
+        waitAssets,
+        new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+    return true;
+}}"""
+
+
+@dataclass
+class _ChromiumRenderJob:
+    html: str
+    file_path: Path
+    done: Event = field(default_factory=Event)
+    error: BaseException | None = None
+    cancelled: bool = False
+
+
+def _chromium_launch_options() -> dict:
+    options: dict = {
         "headless": True,
         "args": [
             "--no-sandbox",
@@ -383,30 +417,204 @@ def _render_pdf_with_chromium(html: str, file_path: Path) -> None:
         "timeout": settings.pdf_render_timeout_ms,
     }
     if settings.pdf_chromium_executable_path:
-        launch_options["executable_path"] = settings.pdf_chromium_executable_path
+        options["executable_path"] = settings.pdf_chromium_executable_path
+    return options
 
+
+class _ChromiumRenderPool:
+    """常驻 Chromium 渲染池（按需拉起、空闲自动回收）。
+
+    Playwright 同步 API 基于 greenlet 绑定线程，不能跨 FastAPI 线程池直接共享同一个
+    Browser 实例。这里为每个并发槽位维护一条专用守护线程，线程内复用同一个
+    Playwright/Browser，每次渲染仅创建和关闭轻量 BrowserContext；空闲超时后自动关闭
+    浏览器释放内存，兼顾导出速度与 2C2G 内存预算。
+    """
+
+    def __init__(self, max_workers: int) -> None:
+        self._max_workers = max(1, max_workers)
+        self._jobs: queue.Queue[_ChromiumRenderJob | None] = queue.Queue()
+        self._guard = Lock()
+        self._workers: list[Thread] = []
+        self._active_jobs = 0
+        self._closed = False
+
+    def _ensure_worker_locked(self) -> None:
+        self._workers = [t for t in self._workers if t.is_alive()]
+        # 仅在在途任务数超过现有 worker 数时才按需扩容，串行场景始终复用首个热实例。
+        if self._active_jobs > len(self._workers) and len(self._workers) < self._max_workers:
+            worker = Thread(
+                target=self._worker_loop,
+                name=f"chromium-pdf-worker-{len(self._workers) + 1}",
+                daemon=True,
+            )
+            worker.start()
+            self._workers.append(worker)
+
+    def submit(self, html: str, file_path: Path) -> None:
+        job = _ChromiumRenderJob(html=html, file_path=file_path)
+        with self._guard:
+            if self._closed:
+                raise AppException("PDF 渲染服务正在关闭，请稍后重试", 503)
+            self._active_jobs += 1
+            self._ensure_worker_locked()
+            self._jobs.put(job)
+        # 兜底等待超时：即使 Chromium 底层 IPC 挂死未触发 Playwright 内部超时，也必须释放信号量与简历锁。
+        wait_timeout = max(10.0, (settings.pdf_render_timeout_ms / 1000.0) * 2.0 + 10.0)
+        try:
+            finished = job.done.wait(timeout=wait_timeout)
+            if not finished:
+                job.cancelled = True
+                raise TimeoutError(f"Chromium PDF 渲染等待超时（>{wait_timeout:.0f}s）")
+        finally:
+            with self._guard:
+                self._active_jobs = max(0, self._active_jobs - 1)
+        if job.error is not None:
+            raise job.error
+
+    def shutdown(self, timeout: float = 5.0) -> None:
+        with self._guard:
+            self._closed = True
+            alive = [t for t in self._workers if t.is_alive()]
+            for _ in alive:
+                self._jobs.put(None)
+            self._workers = []
+        for worker in alive:
+            worker.join(timeout=timeout)
+
+    def _render_on_browser(self, browser, html: str, file_path: Path) -> None:
+        context = browser.new_context(viewport={"width": 1280, "height": 1800})
+        try:
+            page = context.new_page()
+            page.set_default_timeout(settings.pdf_render_timeout_ms)
+            page.route("**/*", _fulfill_uploaded_file_route)
+            # 去掉 wait_for_load_state("networkidle")（强制空等 500ms），改为等 load + 字体与图片就绪。
+            page.set_content(html, wait_until="load", timeout=settings.pdf_render_timeout_ms)
+            page.emulate_media(media="print")
+            page.evaluate(_WAIT_ASSETS_JS)
+            # 使用 Chromium 原生 CSS @page 分页流（不传 margin，避免覆盖 @page / @page :first 页边距），
+            # 保证多页 PDF 文本层零重复、可被 ATS 与 Ctrl+A 准确解析。
+            page.pdf(
+                path=str(file_path),
+                format="A4",
+                print_background=True,
+                prefer_css_page_size=True,
+            )
+        finally:
+            try:
+                context.close()
+            except Exception:
+                # 浏览器崩溃时 close() 也会抛错，吞掉以免覆盖原始渲染异常。
+                logger.debug("关闭 Chromium BrowserContext 失败", exc_info=True)
+
+    def _worker_loop(self) -> None:
+        playwright = None
+        browser = None
+        launch_key: tuple[str, int] | None = None
+        renders_since_launch = 0
+
+        def close_browser() -> None:
+            nonlocal playwright, browser, launch_key, renders_since_launch
+            if browser is not None:
+                try:
+                    browser.close()
+                except Exception:
+                    logger.debug("关闭常驻 Chromium 失败", exc_info=True)
+                browser = None
+            if playwright is not None:
+                try:
+                    playwright.stop()
+                except Exception:
+                    logger.debug("停止 Playwright driver 失败", exc_info=True)
+                playwright = None
+            launch_key = None
+            renders_since_launch = 0
+
+        def ensure_browser():
+            nonlocal playwright, browser, launch_key, renders_since_launch
+            try:
+                from playwright.sync_api import sync_playwright
+            except ImportError as exc:
+                raise RuntimeError("Playwright is not installed") from exc
+
+            desired_key = (settings.pdf_chromium_executable_path or "", settings.pdf_render_timeout_ms)
+            need_restart = (
+                browser is None
+                or launch_key != desired_key
+                or renders_since_launch >= _CHROMIUM_MAX_RENDERS_PER_BROWSER
+                or not browser.is_connected()
+            )
+            if need_restart:
+                close_browser()
+                playwright = sync_playwright().start()
+                try:
+                    browser = playwright.chromium.launch(**_chromium_launch_options())
+                except Exception:
+                    close_browser()
+                    raise
+                launch_key = desired_key
+                renders_since_launch = 0
+            return browser, not need_restart
+
+        try:
+            while True:
+                idle_timeout = float(settings.pdf_chromium_idle_timeout_seconds)
+                wait_timeout = idle_timeout if (browser is not None and idle_timeout > 0) else None
+                try:
+                    job = self._jobs.get(timeout=wait_timeout)
+                except queue.Empty:
+                    logger.info("常驻 Chromium 空闲超过 %ss，自动关闭以释放内存", int(idle_timeout))
+                    close_browser()
+                    continue
+
+                if job is None:
+                    break
+                if job.cancelled:
+                    job.done.set()
+                    continue
+
+                try:
+                    current_browser, reused = ensure_browser()
+                    try:
+                        self._render_on_browser(current_browser, job.html, job.file_path)
+                    except Exception as exc:
+                        # 仅在复用了旧浏览器且非超时错误（如浏览器崩溃/断连）时重建并重试一次，
+                        # 避免新启动浏览器或超时场景白白重跑一遍。
+                        is_timeout = isinstance(exc, TimeoutError) or type(exc).__name__ == "TimeoutError"
+                        if not reused or is_timeout:
+                            if not reused or not current_browser.is_connected():
+                                close_browser()
+                            raise
+                        logger.warning("复用 Chromium 渲染失败，正在重建浏览器重试", exc_info=True)
+                        close_browser()
+                        current_browser, _ = ensure_browser()
+                        self._render_on_browser(current_browser, job.html, job.file_path)
+                    renders_since_launch += 1
+                    if settings.pdf_chromium_idle_timeout_seconds <= 0:
+                        close_browser()
+                except BaseException as exc:
+                    job.error = exc
+                finally:
+                    job.done.set()
+        finally:
+            close_browser()
+
+
+_CHROMIUM_POOL = _ChromiumRenderPool(settings.pdf_render_concurrency)
+
+
+def shutdown_pdf_renderer() -> None:
+    """释放常驻 Chromium 进程（应用退出或测试清理时调用）。"""
+    _CHROMIUM_POOL.shutdown()
+
+
+atexit.register(shutdown_pdf_renderer)
+
+
+def _render_pdf_with_chromium(html: str, file_path: Path) -> None:
     if not _CHROMIUM_RENDER_SEMAPHORE.acquire(timeout=PDF_SEMAPHORE_WAIT_TIMEOUT_SECONDS):
         raise AppException("当前 PDF 导出服务繁忙，请稍后再试", 503)
     try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(**launch_options)
-            try:
-                page = browser.new_page(viewport={"width": 1280, "height": 1800})
-                page.route("**/*", _fulfill_uploaded_file_route)
-                page.set_content(html, wait_until="load", timeout=settings.pdf_render_timeout_ms)
-                page.wait_for_load_state("networkidle", timeout=settings.pdf_render_timeout_ms)
-                page.emulate_media(media="print")
-                page.evaluate("() => document.fonts ? document.fonts.ready.then(() => true) : true")
-                # 使用 Chromium 原生 CSS @page 分页流（不传 margin，避免覆盖 @page / @page :first 页边距），
-                # 保证多页 PDF 文本层零重复、可被 ATS 与 Ctrl+A 准确解析。
-                page.pdf(
-                    path=str(file_path),
-                    format="A4",
-                    print_background=True,
-                    prefer_css_page_size=True,
-                )
-            finally:
-                browser.close()
+        _CHROMIUM_POOL.submit(html, file_path)
     finally:
         _CHROMIUM_RENDER_SEMAPHORE.release()
 

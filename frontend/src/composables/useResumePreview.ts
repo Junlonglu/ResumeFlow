@@ -200,6 +200,7 @@ export function useResumePreview(options: ResumePreviewOptions) {
   let pdfRunning = false
   let pdfQueued = false
   let pdfDirty = true
+  let flushingForPdf = false
   let pdfAbort: AbortController | null = null
 
   function isPdfAbortError(err: unknown, signal?: AbortSignal): boolean {
@@ -269,7 +270,18 @@ export function useResumePreview(options: ResumePreviewOptions) {
     pdfPreviewLoading.value = true
     pdfPreviewError.value = ""
     try {
-      if (options.beforePdfPreview) await options.beforePdfPreview()
+      if (options.beforePdfPreview) {
+        const hadUnsavedEdits = !editor.saved
+        flushingForPdf = true
+        try {
+          await options.beforePdfPreview()
+        } finally {
+          flushingForPdf = false
+        }
+        // 未保存改动通过 beforePdfPreview 直接落库（refreshPreview: false），
+        // 标记 HTML 预览已过时，用户切回实时预览时自动补刷。
+        if (hadUnsavedEdits) previewDirty = true
+      }
       if (disposed || controller.signal.aborted || requestSeq !== pdfRequestSeq || resumeStore.currentResume?.id !== targetId) return
       const blob = await previewPdfApi(targetId, { signal: controller.signal })
       if (!disposed && !controller.signal.aborted && requestSeq === pdfRequestSeq && resumeStore.currentResume?.id === targetId) {
@@ -312,7 +324,18 @@ export function useResumePreview(options: ResumePreviewOptions) {
 
   async function refreshPreviewLatest() {
     if (disposed || !resumeStore.currentResume) return
+    // 正在为切入 PDF 核对落库前序在途保存：不中止本次 PDF、不踢回实时预览，仅记账待返回 HTML 时补刷。
+    if (flushingForPdf) {
+      previewDirty = true
+      return
+    }
     pdfDirty = true
+    // PDF 核对是导出前的单次动作：用户继续编辑时自动退回实时预览并中止在途 PDF，
+    // 避免每次保存都重复触发后端 Chromium 渲染。
+    if (previewMode.value === "pdf") {
+      abortPdfPreview()
+      previewMode.value = "html"
+    }
     if (!isPreviewVisible()) {
       previewDirty = true
       return
@@ -325,9 +348,6 @@ export function useResumePreview(options: ResumePreviewOptions) {
     previewDirty = false
     try {
       await fetchPreviewHtmlLatest()
-      if (!disposed && previewMode.value === "pdf") {
-        void refreshPreviewPdf(true)
-      }
     } catch {
       // 预览瞬时失败不转为未捕获 Promise rejection，保留旧预览待下次保存或重试刷新。
     } finally {
@@ -350,7 +370,6 @@ export function useResumePreview(options: ResumePreviewOptions) {
   /** 回到可见状态时把欠下的那次刷新补上。 */
   function refreshPreviewIfDirty() {
     if (previewDirty) void refreshPreviewLatest()
-    else if (previewMode.value === "pdf" && (pdfDirty || !resumeStore.previewPdfBlob)) void refreshPreviewPdf(true)
   }
 
   watch(options.mobileTab, (tab) => {

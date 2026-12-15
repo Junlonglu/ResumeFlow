@@ -153,6 +153,21 @@ def test_nginx_timeouts_and_body_limit_match_contract():
     assert contracts.NODE_BODY_MAX_BYTES <= contracts.NGINX_CLIENT_BODY_MAX_BYTES
 
 
+def test_nginx_serves_mjs_as_javascript():
+    """nginx-unprivileged:1.27-alpine 默认 mime.types 不含 .mjs。
+
+    pdfjs-dist 的 pdf.worker.min-*.mjs 若以 application/octet-stream 返回，
+    浏览器会拒绝加载 ES module worker，导致线上 PDF 精确预览失败。
+    """
+    source = _read("frontend/nginx.conf")
+    assert re.search(r"location\s+~\*\s+\^/assets/\.\*\\\.mjs\$", source), (
+        "frontend/nginx.conf 缺少 ^/assets/.*\\.mjs$ 的专用 location 配置"
+    )
+    assert re.search(r"(?:text|application)/javascript\s+mjs;", source), (
+        "frontend/nginx.conf 未将 .mjs 映射为 JavaScript MIME 类型"
+    )
+
+
 def test_timeout_chain_is_monotonic():
     assert (
         contracts.timeout_chain_problems(

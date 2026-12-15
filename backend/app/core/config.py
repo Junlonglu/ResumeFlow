@@ -170,6 +170,8 @@ class Settings(BaseSettings):
     pdf_render_timeout_ms: int = 30000
     # Chromium 并发渲染上限：低配（如 2C2G）服务器建议设为 1，避免多进程瞬时 OOM。
     pdf_render_concurrency: int = Field(default=3, ge=1, le=8)
+    # 常驻 Chromium 空闲回收秒数：忙时复用浏览器实例跳过冷启动，闲时自动关闭释放内存（0 表示不常驻）。
+    pdf_chromium_idle_timeout_seconds: int = Field(default=300, ge=0, le=3600)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

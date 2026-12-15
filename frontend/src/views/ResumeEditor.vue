@@ -1076,7 +1076,7 @@ async function sendInitialPrompt() {
           >
             <Sparkles class="h-3.5 w-3.5 shrink-0 text-amber-600" />
             <span class="min-w-0 flex-1 font-medium">
-              {{ previewMode === "pdf" ? "PDF 精确预览展示的是已保存简历（不含未应用的 AI 建议；切回 HTML 实时可查看建议效果）" : "正在预览 AI 建议（尚未写入简历；此时导出仍为原保存版本）" }}
+              {{ previewMode === "pdf" ? "当前展示的是已保存简历的真实 PDF 导出效果（不含未应用的 AI 建议；返回实时预览可查看建议效果）" : "正在预览 AI 建议（尚未写入简历；此时导出仍为原保存版本）" }}
             </span>
             <button
               type="button"
@@ -1114,7 +1114,7 @@ async function sendInitialPrompt() {
             @page-count-change="previewPageCount = $event"
           />
           <div v-if="(previewMode === 'html' && previewRefreshing) || (previewMode === 'pdf' && pdfPreviewLoading && resumeStore.previewPdfBlob)" class="pointer-events-none absolute right-5 top-16 rounded-md border border-zinc-200/80 bg-white px-2.5 py-1 text-xs font-medium text-zinc-500">
-            {{ previewMode === "pdf" ? "精确 PDF 更新中" : "预览更新中" }}
+            {{ previewMode === "pdf" ? "PDF 导出效果生成中" : "预览更新中" }}
           </div>
         </div>
       </div>
