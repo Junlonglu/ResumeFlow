@@ -9,8 +9,9 @@ import ConfirmDialog from "@/components/ui/dialog/ConfirmDialog.vue"
 import Label from "@/components/ui/label/Label.vue"
 import AvatarCropperModal from "./AvatarCropperModal.vue"
 import { uploadAvatarApi } from "@/api/file"
-import { listAvatarsApi, type AvatarItem } from "@/api/avatar"
-import { avatarObjectName, avatarSrc, AVATAR_MAX_BYTES, AVATAR_MAX_LABEL } from "@/utils/avatar"
+import type { AvatarItem } from "@/api/avatar"
+import { readAvatarFile, useAvatarLibrary } from "@/composables/useAvatarLibrary"
+import { avatarObjectName, avatarSrc, AVATAR_MAX_LABEL } from "@/utils/avatar"
 import { basicInfoPresets } from "@/utils/resumePresets"
 import { showGlobalToast } from "@/utils/toast"
 
@@ -281,24 +282,17 @@ const isLabelTruncated = (text: string) => {
 }
 const cropImageName = ref("")
 
-function handleFileSelect(e: Event) {
+async function handleFileSelect(e: Event) {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   // Reset input before early returns so the same file can be selected again if needed
   input.value = ""
   if (!file) return
-  if (file.size > AVATAR_MAX_BYTES) {
-    showGlobalToast(`图片不能超过 ${AVATAR_MAX_LABEL}`, "error")
-    return
-  }
-
-  const reader = new FileReader()
-  reader.onload = (ev) => {
-    cropImageUrl.value = ev.target?.result as string
-    cropImageName.value = file.name || "avatar.jpg"
-    showCropper.value = true
-  }
-  reader.readAsDataURL(file)
+  const dataUrl = await readAvatarFile(file)
+  if (!dataUrl) return
+  cropImageUrl.value = dataUrl
+  cropImageName.value = file.name || "avatar.jpg"
+  showCropper.value = true
 }
 
 async function handleCropped(blob: Blob) {
@@ -320,24 +314,8 @@ async function handleCropped(blob: Blob) {
 
 // 头像库：上传过的头像都留在信息库里，多份简历可以各自挑一张。
 const libraryOpen = ref(false)
-const libraryLoading = ref(false)
-const libraryError = ref("")
-const libraryItems = ref<AvatarItem[]>([])
+const { libraryLoading, libraryError, libraryItems, refreshLibrary } = useAvatarLibrary()
 const currentObjectName = computed(() => avatarObjectName(props.basics.avatar))
-
-async function refreshLibrary() {
-  libraryLoading.value = true
-  libraryError.value = ""
-  try {
-    const result = await listAvatarsApi()
-    libraryItems.value = result.items
-  } catch (error: unknown) {
-    libraryItems.value = []
-    libraryError.value = errorMessage(error, "头像库读取失败")
-  } finally {
-    libraryLoading.value = false
-  }
-}
 
 function toggleLibrary() {
   libraryOpen.value = !libraryOpen.value

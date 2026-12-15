@@ -600,6 +600,13 @@ def get_version(db: Session, user_id: int, resume_id: int, version_id: int) -> R
     return version
 
 
+def delete_version(db: Session, user_id: int, resume_id: int, version_id: int) -> None:
+    """删除单条版本快照。只删快照行，不删头像等存储对象，避免影响当前简历或分享页。"""
+    version = get_version(db, user_id, resume_id, version_id)
+    db.delete(version)
+    db.commit()
+
+
 def _seconds(value):
     """把时间截到秒并去掉时区，用于兼容老客户端的秒级乐观锁。
 

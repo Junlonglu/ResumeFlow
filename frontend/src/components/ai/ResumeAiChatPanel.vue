@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { RouterLink } from "vue-router"
 import { AlertCircle, Check, CheckCircle2, Copy, LoaderCircle, Bot, HelpCircle, RotateCcw, ThumbsDown, ThumbsUp, X } from "lucide-vue-next"
 import Button from "@/components/ui/button/Button.vue"
-import AiComposer from "@/components/ai/AiComposer.vue"
+import AiComposer, { type ComposerAvatarSource } from "@/components/ai/AiComposer.vue"
 import { CHAT_SKILLS, type ChatSkill } from "@/components/ai/chatSkills"
 import { renderMarkdown } from "@/lib/markdown"
 import { showGlobalToast } from "@/utils/toast"
@@ -55,6 +55,8 @@ const emit = defineEmits<{
   "answer-questions": [message: ChatMessage]
   "dismiss-points-warning": []
   "update:selectedModelId": [modelId: string | number | null]
+  "open-avatar-picker": []
+  "set-avatar-from-attachment": [payload: ComposerAvatarSource]
 }>()
 
 const listRef = ref<HTMLElement | null>(null)
@@ -567,12 +569,15 @@ watch(
           :regenerate="Boolean(regenerateSource)"
           :selected-model-id="selectedModelId"
           :supports-multimodal="supportsMultimodal"
+          allow-avatar-action
           @send="handleComposerSend"
           @cancel="emit('cancel')"
           @clear="emit('clear')"
           @new-session="emit('new-session')"
           @cancel-regenerate="cancelRegenerate"
           @update:selected-model-id="(value) => emit('update:selectedModelId', value)"
+          @open-avatar-picker="emit('open-avatar-picker')"
+          @set-avatar-from-attachment="(payload) => emit('set-avatar-from-attachment', payload)"
         />
       </div>
     </section>

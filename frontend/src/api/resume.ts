@@ -97,6 +97,8 @@ export const restoreResumeVersionApi = (
     expected_revision: expectedRevision ?? null,
     expected_update_time: expectedUpdateTime || null,
   })
+export const deleteResumeVersionApi = (id: number, versionId: number) =>
+  request.delete(`/resumes/${id}/versions/${versionId}`)
 export const getResumeShareApi = (id: number) => request.get<ResumeShareSettings, ResumeShareSettings>(`/resumes/${id}/share`)
 export const updateResumeShareApi = (id: number, data: { enabled: boolean; expire_time?: string | null; regenerate_token?: boolean; mask_sensitive?: boolean; custom_token?: string }) =>
   request.put<ResumeShareSettings, ResumeShareSettings>(`/resumes/${id}/share`, data)

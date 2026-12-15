@@ -65,6 +65,7 @@ from app.services.resume_service import (
     create_resume,
     create_version,
     delete_resume,
+    delete_version,
     duplicate_resume,
     get_resume,
     get_version,
@@ -428,6 +429,17 @@ def restore_resume_version(
         expected_revision=payload.expected_revision if payload else None,
     )
     return success(ResumeOut.model_validate(resume).model_dump(), "已恢复到该版本")
+
+
+@router.delete("/{resume_id}/versions/{version_id}")
+def delete_resume_version(
+    resume_id: int,
+    version_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    delete_version(db, current_user.id, resume_id, version_id)
+    return success(None, "版本已删除")
 
 
 def _share_data(resume) -> dict[str, Any]:

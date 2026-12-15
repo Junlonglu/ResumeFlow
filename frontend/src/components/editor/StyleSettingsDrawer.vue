@@ -12,6 +12,7 @@ const props = defineProps<{
   open: boolean
   language: string
   config: TemplateConfig
+  avatar?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -20,6 +21,7 @@ const emit = defineEmits<{
   change: []
   "reset-default": []
   "fit-one-page": []
+  "open-avatar-picker": []
 }>()
 
 const drawerDialog = createDialogHandle()
@@ -95,7 +97,14 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </section>
-        <StyleConfigPanel :config="config" @change="emit('change')" @reset-default="emit('reset-default')" @fit-one-page="emit('fit-one-page')" />
+        <StyleConfigPanel
+          :config="config"
+          :avatar="avatar"
+          @change="emit('change')"
+          @reset-default="emit('reset-default')"
+          @fit-one-page="emit('fit-one-page')"
+          @open-avatar-picker="emit('open-avatar-picker')"
+        />
       </div>
     </aside>
   </Transition>

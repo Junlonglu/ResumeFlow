@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue"
-import { Eye, History, LoaderCircle, RotateCcw } from "lucide-vue-next"
+import { Eye, History, LoaderCircle, RotateCcw, Trash2 } from "lucide-vue-next"
 import Button from "@/components/ui/button/Button.vue"
 import AppDialog from "@/components/ui/dialog/AppDialog.vue"
 import ConfirmDialog from "@/components/ui/dialog/ConfirmDialog.vue"
 import {
   createResumeVersionApi,
+  deleteResumeVersionApi,
   getResumeVersionApi,
   listResumeVersionsApi,
   previewResumeVersionHtmlApi,
@@ -55,6 +56,8 @@ const previewContainer = ref<HTMLElement | null>(null)
 const previewScale = ref(0.65)
 const restoreConfirmOpen = ref(false)
 const restoring = ref(false)
+const deleteTarget = ref<ResumeVersionSummary | null>(null)
+const deleting = ref(false)
 let previewResizeObserver: ResizeObserver | null = null
 
 const hasMore = computed(() => versions.value.length < total.value)
@@ -265,12 +268,66 @@ async function confirmRestore() {
   }
 }
 
+function requestDelete(item: ResumeVersionSummary) {
+  if (deleting.value || restoring.value) return
+  deleteTarget.value = item
+}
+
+function requestDeleteSelected() {
+  const current = versions.value.find((item) => item.id === selectedId.value)
+  if (current) requestDelete(current)
+}
+
+async function confirmDelete() {
+  const target = deleteTarget.value
+  if (!target || deleting.value) return
+  deleting.value = true
+  try {
+    await deleteResumeVersionApi(props.resumeId, target.id)
+    const hadMore = hasMore.value
+    const wasSelected = selectedId.value === target.id
+    const removedIndex = versions.value.findIndex((item) => item.id === target.id)
+    versions.value = versions.value.filter((item) => item.id !== target.id)
+    total.value = Math.max(0, total.value - 1)
+    deleteTarget.value = null
+    showGlobalToast("版本已删除")
+
+    if (wasSelected) {
+      detailSeq += 1
+      previewSeq += 1
+      previewLoading.value = false
+      previewHtml.value = ""
+      selectedId.value = null
+      detail.value = null
+    }
+
+    // 若还有未加载的后续分页，偏移分页在本地删行后会漏掉跨页边界记录；直接重拉列表对齐。
+    if (hadMore) {
+      await load()
+    } else if (wasSelected) {
+      const nextItem = versions.value[removedIndex] ?? versions.value[removedIndex - 1] ?? null
+      if (nextItem) {
+        selectedId.value = nextItem.id
+        await loadDetail(nextItem.id)
+      } else if (total.value > 0) {
+        await load()
+      }
+    }
+  } catch (error: unknown) {
+    showGlobalToast(errorMessage(error, "删除版本失败"), "error")
+  } finally {
+    deleting.value = false
+  }
+}
+
 watch(
   () => props.open,
   (open) => {
     detailSeq += 1
     previewSeq += 1
     previewLoading.value = false
+    deleteTarget.value = null
+    restoreConfirmOpen.value = false
     if (open) {
       selectedId.value = null
       detail.value = null
@@ -329,25 +386,40 @@ watch(
       </div>
 
       <div class="max-h-64 space-y-1.5 overflow-y-auto pr-1">
-        <button
+        <div
           v-for="item in versions"
           :key="item.id"
-          type="button"
-          class="flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors"
+          class="group flex w-full items-center gap-2 rounded-xl border px-3 py-2.5 transition-colors"
           :class="item.id === selectedId ? 'border-zinc-900 bg-zinc-50' : 'border-zinc-200 hover:bg-wb-hover'"
-          :aria-pressed="item.id === selectedId"
           :data-version-id="item.id"
-          @click="selectVersion(item.id)"
         >
-          <span
-            class="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium"
-            :class="item.source === 'manual' ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-600'"
-          >{{ sourceLabel(item.source) }}</span>
-          <span class="min-w-0 flex-1">
-            <span class="block truncate text-[13px] font-medium text-zinc-900">{{ item.reason }}</span>
-            <span class="mt-0.5 block text-xs text-zinc-500">{{ formatTime(item.create_time) }}<span v-if="formatSize(item.size_bytes)"> · {{ formatSize(item.size_bytes) }}</span></span>
-          </span>
-        </button>
+          <button
+            type="button"
+            class="flex min-w-0 flex-1 items-center gap-3 text-left"
+            :aria-pressed="item.id === selectedId"
+            @click="selectVersion(item.id)"
+          >
+            <span
+              class="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium"
+              :class="item.source === 'manual' ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-600'"
+            >{{ sourceLabel(item.source) }}</span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-[13px] font-medium text-zinc-900">{{ item.reason }}</span>
+              <span class="mt-0.5 block text-xs text-zinc-500">{{ formatTime(item.create_time) }}<span v-if="formatSize(item.size_bytes)"> · {{ formatSize(item.size_bytes) }}</span></span>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+            :class="item.id === selectedId ? 'sm:opacity-100' : ''"
+            :disabled="deleting || restoring"
+            :aria-label="`删除版本：${item.reason}`"
+            title="删除该版本"
+            @click.stop="requestDelete(item)"
+          >
+            <Trash2 class="h-3.5 w-3.5" />
+          </button>
+        </div>
         <div v-if="hasMore" class="pt-1 text-center">
           <button
             type="button"
@@ -394,8 +466,16 @@ watch(
             <Eye v-else class="h-4 w-4 shrink-0" />
             {{ previewHtml ? "收起预览" : "预览该版本" }}
           </Button>
-          <Button class="h-9 px-3 text-[13px]" :disabled="restoring" @click="restoreConfirmOpen = true">
+          <Button class="h-9 px-3 text-[13px]" :disabled="restoring || deleting" @click="restoreConfirmOpen = true">
             <RotateCcw class="h-4 w-4 shrink-0" />恢复到此版本
+          </Button>
+          <Button
+            variant="ghost"
+            class="ml-auto h-9 px-2.5 text-[13px] text-zinc-500 hover:bg-red-50 hover:text-red-600"
+            :disabled="deleting || restoring"
+            @click="requestDeleteSelected"
+          >
+            <Trash2 class="h-4 w-4 shrink-0" />删除此版本
           </Button>
         </div>
 
@@ -433,5 +513,15 @@ watch(
     :destructive="false"
     @update:open="(value) => (restoreConfirmOpen = value)"
     @confirm="confirmRestore"
+  />
+
+  <ConfirmDialog
+    :open="Boolean(deleteTarget)"
+    title="删除该版本备份？"
+    :description="deleteTarget ? `将永久删除「${deleteTarget.reason}」快照，操作不可撤销；不会影响当前正在编辑的简历内容。` : ''"
+    confirm-text="删除"
+    :destructive="true"
+    @update:open="(value) => !value && (deleteTarget = null)"
+    @confirm="confirmDelete"
   />
 </template>

@@ -11,8 +11,11 @@ import InfoLibraryPickerDialog from "@/components/editor/InfoLibraryPickerDialog
 import ResumeReviewPanel from "@/components/editor/review/ResumeReviewPanel.vue"
 import StyleSettingsDrawer from "@/components/editor/StyleSettingsDrawer.vue"
 import TemplatePickerDrawer from "@/components/editor/TemplatePickerDrawer.vue"
+import AvatarPickerModal from "@/components/editor/AvatarPickerModal.vue"
+import { readAvatarFile } from "@/composables/useAvatarLibrary"
 import A4Preview from "@/components/preview/A4Preview.vue"
 import ResumeAiChatPanel from "@/components/ai/ResumeAiChatPanel.vue"
+import type { ComposerAvatarSource } from "@/components/ai/AiComposer.vue"
 import { TEMPLATE_DEFAULTS, normalizeResumeData, useResumeStore } from "@/stores/resume"
 import type { ResumeItem } from "@/types/resume"
 import { useChatStore } from "@/stores/chat"
@@ -865,6 +868,60 @@ function openStylePanel() {
   showTemplateModal.value = false
 }
 
+const showAvatarPicker = ref(false)
+const avatarInitialCropUrl = ref("")
+const avatarInitialCropName = ref("")
+
+function openAvatarPicker() {
+  avatarInitialCropUrl.value = ""
+  avatarInitialCropName.value = ""
+  showAvatarPicker.value = true
+}
+
+async function openAvatarFromAttachment(payload: ComposerAvatarSource) {
+  avatarInitialCropName.value = payload.name || "avatar.jpg"
+  if (payload.file) {
+    const dataUrl = await readAvatarFile(payload.file)
+    if (!dataUrl) return
+    avatarInitialCropUrl.value = dataUrl
+    showAvatarPicker.value = true
+    return
+  }
+  const rawUrl = String(payload.url || "").trim()
+  if (!rawUrl) {
+    openAvatarPicker()
+    return
+  }
+  // 将带域名的 /api/files/... 转为同源相对路径，避免开发环境跨端口触发 canvas 污染。
+  const marker = "/api/files/"
+  const idx = rawUrl.indexOf(marker)
+  avatarInitialCropUrl.value = idx >= 0 ? rawUrl.slice(idx) : rawUrl
+  showAvatarPicker.value = true
+}
+
+function clearAvatarInitialCrop() {
+  avatarInitialCropUrl.value = ""
+  avatarInitialCropName.value = ""
+}
+
+function handleAvatarSelected(objectName: string) {
+  if (!resumeStore.resumeData) return
+  if (!resumeStore.resumeData.basics || typeof resumeStore.resumeData.basics !== "object") {
+    resumeStore.resumeData.basics = {}
+  }
+  resumeStore.resumeData.basics.avatar = objectName
+  if (resumeStore.templateConfig && !resumeStore.templateConfig.show_avatar) {
+    resumeStore.templateConfig.show_avatar = true
+  }
+  markChanged()
+}
+
+function handleAvatarRemoved() {
+  if (!resumeStore.resumeData?.basics) return
+  resumeStore.resumeData.basics.avatar = ""
+  markChanged()
+}
+
 const initialPromptSent = ref(false)
 
 /** 从工作区首页带着一句话进来时，把它作为第一条对话直接发出去。 */
@@ -1051,6 +1108,8 @@ async function sendInitialPrompt() {
                   @answer-questions="handleAnswerQuestions"
                   @dismiss-points-warning="insufficientPointsMessage = ''"
                   @review="goToReviewMode"
+                  @open-avatar-picker="openAvatarPicker"
+                  @set-avatar-from-attachment="openAvatarFromAttachment"
                 />
             </div>
           </div>
@@ -1129,11 +1188,13 @@ async function sendInitialPrompt() {
         :open="showStyle"
         :language="resumeStore.currentResume.language"
         :config="resumeStore.templateConfig"
+        :avatar="resumeStore.resumeData.basics?.avatar"
         @close="showStyle = false"
         @set-language="setResumeLanguage"
         @change="markChanged"
         @reset-default="resetStyleChanged"
         @fit-one-page="fitOnePageLayout"
+        @open-avatar-picker="openAvatarPicker"
       />
 
       <Transition name="apply-success">
@@ -1250,6 +1311,16 @@ async function sendInitialPrompt() {
       :applying="infoLibraryApplying"
       @apply="handleApplyInfoFragments"
       @manage="goToInfoLibraryFromPicker"
+    />
+
+    <AvatarPickerModal
+      v-model:open="showAvatarPicker"
+      :current-avatar="resumeStore.resumeData.basics?.avatar"
+      :initial-crop-url="avatarInitialCropUrl"
+      :initial-crop-name="avatarInitialCropName"
+      @select="handleAvatarSelected"
+      @remove="handleAvatarRemoved"
+      @crop-cleared="clearAvatarInitialCrop"
     />
   </div>
   <div v-else class="flex h-full w-full flex-col items-center justify-center bg-zinc-50">

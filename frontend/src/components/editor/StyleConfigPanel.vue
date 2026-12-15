@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { ref, watch } from "vue"
-import { RotateCcw, Plus, Minus, Check, Minimize2 } from "lucide-vue-next"
+import { computed, ref, watch } from "vue"
+import { RotateCcw, Plus, Minus, Check, Minimize2, Camera, UserRound } from "lucide-vue-next"
 import Button from "@/components/ui/button/Button.vue"
 import Label from "@/components/ui/label/Label.vue"
 import Switch from "@/components/ui/switch/Switch.vue"
 import { normalizeTemplateConfig } from "@/stores/resume"
+import { avatarSrc } from "@/utils/avatar"
 import type { TemplateConfig } from "@/types/resume"
 
-const props = defineProps<{ config: TemplateConfig }>()
-const emit = defineEmits<{ change: []; resetDefault: []; fitOnePage: [] }>()
+const props = defineProps<{ config: TemplateConfig; avatar?: string | null }>()
+const emit = defineEmits<{ change: []; resetDefault: []; fitOnePage: []; openAvatarPicker: [] }>()
+const avatarPreviewUrl = computed(() => avatarSrc(props.avatar))
 
 interface NumberFieldSpec {
   key: string
@@ -254,6 +256,20 @@ function resetDefaultStyle() {
         </div>
       </div>
     </div>
-    <div class="flex items-center justify-between"><Label>显示头像</Label><Switch v-model="config.show_avatar" @update:model-value="$emit('change')" /></div>
+    <div class="space-y-3">
+      <div class="flex items-center justify-between"><Label>显示头像</Label><Switch v-model="config.show_avatar" @update:model-value="$emit('change')" /></div>
+      <div class="flex items-center justify-between gap-3 rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-3 py-2.5">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <div class="flex h-10 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-zinc-200 bg-white">
+            <img v-if="avatarPreviewUrl" :src="avatarPreviewUrl" alt="当前头像" class="h-full w-full object-cover" />
+            <UserRound v-else class="h-4 w-4 text-zinc-400" />
+          </div>
+          <span class="truncate text-xs text-zinc-600">{{ avatarPreviewUrl ? "已设置头像" : "暂未设置头像" }}</span>
+        </div>
+        <Button variant="outline" size="sm" class="h-8 shrink-0 px-2.5 text-xs" @click="emit('openAvatarPicker')">
+          <Camera class="h-3.5 w-3.5 shrink-0" />{{ avatarPreviewUrl ? "更换 / 头像库" : "上传 / 头像库" }}
+        </Button>
+      </div>
+    </div>
   </div>
 </template>

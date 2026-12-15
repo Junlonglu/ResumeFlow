@@ -17,11 +17,12 @@ import {
 
 const props = withDefaults(
   defineProps<{
-    items: { key: string; label: string; icon?: Component; disabled?: boolean }[]
+    items: { key: string; label: string; icon?: Component; disabled?: boolean; hint?: string }[]
     align?: "start" | "center" | "end"
+    side?: "top" | "right" | "bottom" | "left"
     sideOffset?: number
   }>(),
-  { align: "end", sideOffset: 6 },
+  { align: "end", side: "bottom", sideOffset: 6 },
 )
 
 const emit = defineEmits<{ select: [key: string] }>()
@@ -35,6 +36,7 @@ const emit = defineEmits<{ select: [key: string] }>()
     <DropdownMenuPortal>
       <DropdownMenuContent
         :align="props.align"
+        :side="props.side"
         :side-offset="props.sideOffset"
         class="z-popover wb-anim-popover min-w-[176px] rounded-xl border border-zinc-200 bg-white p-1 shadow-wb-dropdown"
       >
@@ -47,6 +49,7 @@ const emit = defineEmits<{ select: [key: string] }>()
         >
           <component :is="item.icon" v-if="item.icon" class="h-4 w-4 shrink-0 text-zinc-400" />
           <span class="flex-1 whitespace-nowrap">{{ item.label }}</span>
+          <span v-if="item.hint" class="shrink-0 text-xs text-zinc-400">{{ item.hint }}</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenuPortal>

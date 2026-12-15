@@ -55,6 +55,7 @@ class _VersionDb:
         self.total = total if total is not None else len(self.versions)
         self.corrupt_on_expire = corrupt_on_expire
         self.added = []
+        self.deleted = []
         self.commits = 0
         self.rollbacks = 0
 
@@ -83,6 +84,10 @@ class _VersionDb:
 
     def flush(self):
         pass
+
+    def delete(self, obj):
+        self.deleted.append(obj)
+        self.versions = [item for item in self.versions if item is not obj]
 
     def commit(self):
         self.commits += 1
@@ -286,6 +291,47 @@ class RestoreVersionTest(unittest.TestCase):
         self.assertEqual(backups[0].language, "en")
 
 
+class DeleteVersionTest(unittest.TestCase):
+    def test_delete_removes_version_and_commits(self):
+        target = _version(version_id=5, resume_id=7)
+        db = _VersionDb(_resume(), [target])
+
+        resume_service.delete_version(db, 1, 7, 5)
+
+        self.assertEqual(db.deleted, [target])
+        self.assertEqual(db.commits, 1)
+
+    def test_delete_version_of_another_resume_is_404(self):
+        db = _VersionDb(_resume(), [_version(version_id=5, resume_id=99)])
+
+        with self.assertRaises(AppException) as ctx:
+            resume_service.delete_version(db, 1, 7, 5)
+
+        self.assertEqual(ctx.exception.code, 404)
+        self.assertEqual(db.deleted, [])
+        self.assertEqual(db.commits, 0)
+
+    def test_delete_missing_version_is_404(self):
+        db = _VersionDb(_resume(), [])
+
+        with self.assertRaises(AppException) as ctx:
+            resume_service.delete_version(db, 1, 7, 999)
+
+        self.assertEqual(ctx.exception.code, 404)
+        self.assertEqual(db.commits, 0)
+
+    def test_delete_version_of_another_user_is_404(self):
+        target = _version(version_id=5, resume_id=7)
+        db = _VersionDb(_resume(user_id=1), [target])
+
+        with self.assertRaises(AppException) as ctx:
+            resume_service.delete_version(db, 2, 7, 5)
+
+        self.assertEqual(ctx.exception.code, 404)
+        self.assertEqual(db.deleted, [])
+        self.assertEqual(db.commits, 0)
+
+
 def _make_client(db):
     app = FastAPI()
     register_exception_handlers(app)
@@ -384,6 +430,21 @@ class VersionRoutesTest(unittest.TestCase):
         self.assertEqual(resp.json()["data"]["id"], 7)
         passed = restore.call_args.kwargs["expected_update_time"]
         self.assertEqual(passed, datetime(2026, 1, 1, 12, 0, 0))
+
+    def test_delete_version_route_calls_service(self):
+        with patch("app.api.resumes.delete_version") as delete_fn:
+            resp = _make_client(object()).delete("/api/resumes/7/versions/5")
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["message"], "版本已删除")
+        self.assertEqual(delete_fn.call_args.args[1:], (1, 7, 5))
+
+    def test_delete_version_route_returns_404_when_missing(self):
+        with patch("app.api.resumes.delete_version", side_effect=AppException("版本不存在", 404)):
+            resp = _make_client(object()).delete("/api/resumes/7/versions/999")
+
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(resp.json()["code"], 404)
 
 
 if __name__ == "__main__":

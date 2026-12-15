@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue"
-import { ArrowUp, LoaderCircle, Plus, RotateCcw, Square, SquarePen, Trash2, X } from "lucide-vue-next"
+import { ArrowUp, Camera, ImagePlus, LoaderCircle, Plus, RotateCcw, Square, SquarePen, Trash2, X } from "lucide-vue-next"
 import Select from "@/components/ui/select/Select.vue"
+import ActionMenu from "@/components/ui/dropdown/ActionMenu.vue"
 import ConfirmDialog from "@/components/ui/dialog/ConfirmDialog.vue"
 import {
   COMPOSER_INPUT_CLASS,
@@ -46,13 +47,22 @@ const props = withDefaults(
     regenerate?: boolean
     /** 当前会话上下文大致字符数（用于发送前估算单轮消耗点数区间）。 */
     contextChars?: number
+    /** 是否在编辑器对话内提供「设置/更换简历头像」快捷入口（工作区首页新建简历时不展示）。 */
+    allowAvatarAction?: boolean
   }>(),
   {
     cancellable: false,
     placeholder: "说你想改的地方，或输入 / 选一个技能...",
     showSessionActions: true,
+    allowAvatarAction: false,
   },
 )
+
+export interface ComposerAvatarSource {
+  file?: File | null
+  url?: string | null
+  name?: string | null
+}
 
 const emit = defineEmits<{
   send: [content: string, attachments: AiChatAttachment[]]
@@ -61,6 +71,8 @@ const emit = defineEmits<{
   "new-session": []
   "cancel-regenerate": []
   "update:selectedModelId": [modelId: string | number | null]
+  "open-avatar-picker": []
+  "set-avatar-from-attachment": [payload: ComposerAvatarSource]
 }>()
 
 const input = ref("")
@@ -83,6 +95,8 @@ const ATTACHMENT_BUDGET_BYTES = CHAT_ATTACHMENT_TOTAL_MAX_MB * 1024 * 1024
  * 两个数组只在 push / splice / reset 三处同步修改。
  */
 const attachmentBytes = ref<number[]>([])
+/** 与 `attachments` 同序缓存原始 File，点击缩略图「设为头像」时本地直接裁剪，避免跨域 canvas 限制。 */
+const attachmentFiles = ref<Array<File | null>>([])
 
 /** 输入区最大高度：超过后改为内部滚动，两端一致。 */
 const INPUT_MAX_HEIGHT = 200
@@ -102,6 +116,7 @@ function reset() {
   input.value = ""
   attachments.value = []
   attachmentBytes.value = []
+  attachmentFiles.value = []
   uploadError.value = ""
   if (inputRef.value) inputRef.value.style.height = "auto"
 }
@@ -112,6 +127,7 @@ async function setDraft(text: string, nextAttachments: AiChatAttachment[] = []) 
   attachments.value = nextAttachments.map((item) => ({ ...item }))
   // 外部塞进来的附件没有本地 File，字节数未知：按 0 记，让后端的预算校验兜底。
   attachmentBytes.value = nextAttachments.map(() => 0)
+  attachmentFiles.value = nextAttachments.map(() => null)
   uploadError.value = ""
   await nextTick()
   adjustHeight()
@@ -226,6 +242,7 @@ async function uploadImages(files: File[]) {
         const result = await uploadAiChatImageApi(file)
         attachments.value.push({ url: result.url, name: file.name, content_type: file.type, object_name: result.object_name })
         attachmentBytes.value.push(file.size)
+        attachmentFiles.value.push(file)
       } catch {
         failed.push(file.name || "图片")
       }
@@ -246,14 +263,20 @@ async function handleImageChange(event: Event) {
   if (fileInputRef.value) fileInputRef.value.value = ""
 }
 
-/** Ctrl+V 粘贴剪贴板图片：与文件选择走同一条上传链路。 */
+/** Ctrl+V 粘贴剪贴板图片：多模态模型走附件上传；纯文本模型且在编辑器内时直接唤起头像裁剪。 */
 async function handlePaste(event: ClipboardEvent) {
-  if (!props.supportsMultimodal) return
   const files = Array.from(event.clipboardData?.items || [])
     .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
     .map((item) => item.getAsFile())
     .filter((file): file is File => !!file)
   if (!files.length) return
+  if (!props.supportsMultimodal) {
+    if (props.allowAvatarAction) {
+      event.preventDefault()
+      emit("set-avatar-from-attachment", { file: files[0], name: files[0].name || "avatar.jpg" })
+    }
+    return
+  }
   event.preventDefault()
   await uploadImages(files)
 }
@@ -261,10 +284,35 @@ async function handlePaste(event: ClipboardEvent) {
 function removeAttachment(index: number) {
   attachments.value.splice(index, 1)
   attachmentBytes.value.splice(index, 1)
+  attachmentFiles.value.splice(index, 1)
+}
+
+function useAttachmentAsAvatar(index: number) {
+  const item = attachments.value[index]
+  if (!item) return
+  const file = attachmentFiles.value[index] ?? null
+  removeAttachment(index)
+  emit("set-avatar-from-attachment", { file, url: item.url, name: item.name || "avatar.jpg" })
 }
 
 function chooseImage() {
   fileInputRef.value?.click()
+}
+
+const plusMenuItems = computed(() => [
+  { key: "avatar", label: "设置 / 更换简历头像", icon: Camera },
+  {
+    key: "image",
+    label: "上传图片给 AI",
+    icon: ImagePlus,
+    disabled: !props.supportsMultimodal,
+    hint: props.supportsMultimodal ? undefined : "需多模态",
+  },
+])
+
+function handlePlusMenuSelect(key: string) {
+  if (key === "avatar") emit("open-avatar-picker")
+  else if (key === "image") chooseImage()
 }
 
 function confirmClear() {
@@ -306,6 +354,15 @@ const turnEstimate = computed(() => {
     <div v-if="attachments.length || uploadError || imageUnsupportedWarning" class="flex flex-wrap gap-2 px-3 pt-3 sm:gap-3">
       <div v-for="(item, index) in attachments" :key="item.url" class="group relative h-14 w-14 sm:h-16 sm:w-16 shrink-0 rounded-lg border border-zinc-200/80 bg-white">
         <img :src="item.url" :alt="item.name || '待发送图片'" class="h-full w-full rounded-lg object-cover" />
+        <button
+          v-if="allowAvatarAction"
+          type="button"
+          class="absolute inset-x-0.5 bottom-0.5 flex items-center justify-center rounded bg-zinc-900/80 py-0.5 text-xs font-medium leading-none text-white transition-opacity hover:bg-zinc-900 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+          title="将这张图片裁剪并设为简历头像"
+          @click="useAttachmentAsAvatar(index)"
+        >
+          设头像
+        </button>
         <button type="button" class="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-white text-zinc-400 ring-1 ring-zinc-200/80 transition hover:text-red-500 active:scale-95" aria-label="移除图片" @click="removeAttachment(index)">
           <X class="h-3 w-3" stroke-width="2" />
         </button>
@@ -348,8 +405,37 @@ const turnEstimate = computed(() => {
     </div>
     <div :class="COMPOSER_TOOLBAR_CLASS">
       <input ref="fileInputRef" type="file" accept="image/png,image/jpeg,image/webp" multiple class="hidden" @change="handleImageChange" />
-      <!-- 左：添加附件（图片） -->
-      <button v-if="supportsMultimodal" type="button" :class="COMPOSER_TOOL_BUTTON_CLASS" class="text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900" :disabled="loading || uploadingImage" aria-label="添加图片" @click="chooseImage">
+      <!-- 左：添加附件（图片）/ 更换简历头像 -->
+      <ActionMenu
+        v-if="allowAvatarAction"
+        :items="plusMenuItems"
+        align="start"
+        side="top"
+        :side-offset="8"
+        @select="handlePlusMenuSelect"
+      >
+        <template #trigger>
+          <button
+            type="button"
+            :class="COMPOSER_TOOL_BUTTON_CLASS"
+            class="text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+            :disabled="loading || uploadingImage"
+            aria-label="添加图片或更换简历头像"
+          >
+            <LoaderCircle v-if="uploadingImage" class="h-4 w-4 animate-spin" stroke-width="1.75" />
+            <Plus v-else class="h-4 w-4" stroke-width="1.75" />
+          </button>
+        </template>
+      </ActionMenu>
+      <button
+        v-else-if="supportsMultimodal"
+        type="button"
+        :class="COMPOSER_TOOL_BUTTON_CLASS"
+        class="text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+        :disabled="loading || uploadingImage"
+        aria-label="添加图片"
+        @click="chooseImage"
+      >
         <LoaderCircle v-if="uploadingImage" class="h-4 w-4 animate-spin" stroke-width="1.75" />
         <Plus v-else class="h-4 w-4" stroke-width="1.75" />
       </button>
