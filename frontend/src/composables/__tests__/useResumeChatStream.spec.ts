@@ -566,4 +566,86 @@ describe("submitFeedback · 按消息串行排队防并发覆盖", () => {
       billing_mode: "platform",
     })
   })
+
+  it("第二轮新提案落地时会同步把前一条 pending 标为 superseded，应用后不会复活旧提案", async () => {
+    mockSendStream(() =>
+      Promise.resolve({
+        user_message_id: 301,
+        assistant_message: {
+          id: 302,
+          role: "assistant",
+          content: "第二轮修改",
+          action_status: "pending",
+          optimized_resume_data: { basics: { name: "第二轮" } },
+        },
+      }),
+    )
+    vi.mocked(decideResumeChatChangeApi).mockResolvedValueOnce({
+      assistant_message: {
+        id: 302,
+        role: "assistant",
+        content: "第二轮修改",
+        action_status: "applied",
+        optimized_resume_data: { basics: { name: "第二轮" } },
+      },
+      resume_data: { basics: { name: "第二轮" } },
+    } as unknown as Awaited<ReturnType<typeof decideResumeChatChangeApi>>)
+
+    const { stream } = mountStream()
+    stream.messages.value = [
+      {
+        id: 201,
+        role: "assistant",
+        content: "第一轮修改",
+        action_status: "pending",
+        optimized_resume_data: { basics: { name: "第一轮" } },
+      },
+    ]
+
+    await stream.send("再改一版")
+    expect(stream.messages.value[0]?.action_status).toBe("superseded")
+    const second = stream.messages.value[stream.messages.value.length - 1]
+    expect(second?.id).toBe(302)
+    expect(second?.action_status).toBe("pending")
+
+    await stream.decide(second, "apply", { basics: { name: "第二轮" } })
+    expect(second?.action_status).toBe("applied")
+    expect(stream.messages.value.filter((item) => item.action_status === "pending")).toHaveLength(0)
+  })
+
+  it("decide 收到非版本号冲突的 409 时展示服务端真实原因并重载对话，不误报简历已在别处更新", async () => {
+    const onRevisionConflict = vi.fn(async () => undefined)
+    vi.mocked(decideResumeChatChangeApi).mockRejectedValueOnce(new ApiError("这次修改已经处理过了", 409))
+    vi.mocked(getResumeChatMessagesApi).mockResolvedValueOnce([
+      { id: 401, role: "assistant", content: "第一轮修改", action_status: "superseded" },
+    ] as unknown as Awaited<ReturnType<typeof getResumeChatMessagesApi>>)
+
+    const { stream } = mountStream({ ...createOptions(), onRevisionConflict })
+    stream.messages.value = [
+      { id: 401, role: "assistant", content: "第一轮修改", action_status: "pending", optimized_resume_data: {} },
+    ]
+
+    await stream.decide(stream.messages.value[0], "apply", {})
+    await flushPromises()
+
+    expect(onRevisionConflict).not.toHaveBeenCalled()
+    expect(stream.error.value).toBe("这次修改已经处理过了")
+    expect(getResumeChatMessagesApi).toHaveBeenCalledTimes(1)
+  })
+
+  it("decide 收到带 latest_revision 的 409 时触发 onRevisionConflict 并提示重新应用", async () => {
+    const onRevisionConflict = vi.fn(async () => undefined)
+    vi.mocked(decideResumeChatChangeApi).mockRejectedValueOnce(
+      new ApiError("简历已在其它位置被修改", 409, undefined, { latest_revision: 5 }),
+    )
+
+    const { stream } = mountStream({ ...createOptions(), onRevisionConflict })
+    stream.messages.value = [
+      { id: 402, role: "assistant", content: "修改", action_status: "pending", optimized_resume_data: {} },
+    ]
+
+    await stream.decide(stream.messages.value[0], "apply", {})
+    expect(onRevisionConflict).toHaveBeenCalledTimes(1)
+    expect(stream.error.value).toBe("简历已在别处更新，已同步最新内容，请重新应用")
+  })
 })

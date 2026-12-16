@@ -43,6 +43,7 @@ from app.services.resume_placeholder import (
 
 MAX_FRAGMENTS_PER_USER = 500
 MAX_BULK_CREATE = 30
+MAX_BULK_DELETE = 50
 MAX_TAGS = 8
 MAX_TAG_LENGTH = 20
 MAX_EXTRACT_ITEMS = 120
@@ -458,19 +459,58 @@ def update_fragment(
     return row
 
 
-def delete_fragment(db: Session, user_id: int, fragment_id: int) -> None:
-    row = _user_row(db, user_id, fragment_id)
-    was_default = bool(row.is_default) and row.kind == "basic"
-    db.delete(row)
-    db.commit()
-    if not was_default:
-        return
-    # 默认条目被删掉后自动接替，否则「自动补基本信息」会静默失效，用户看不出原因。
+def _promote_next_default_basic(db: Session, user_id: int) -> None:
+    """在当前事务内把下一条 basic 设为默认个人信息，避免删后出现无默认窗口。"""
     next_row = resolve_default_basic(db, user_id)
     if next_row is not None:
         next_row.is_default = True
         db.add(next_row)
-        db.commit()
+
+
+def delete_fragment(db: Session, user_id: int, fragment_id: int) -> None:
+    row = _user_row(db, user_id, fragment_id)
+    was_default = bool(row.is_default) and row.kind == "basic"
+    db.delete(row)
+    if was_default:
+        # 同一事务内先 flush 再接替默认条目，避免删后未接替的半成功窗口。
+        db.flush()
+        _promote_next_default_basic(db, user_id)
+    db.commit()
+
+
+def bulk_delete_fragments(db: Session, user_id: int, fragment_ids: list[int]) -> int:
+    """批量删除当前用户的原子信息；若删掉了默认个人信息则自动接替下一条。"""
+    ids: list[int] = []
+    for raw in fragment_ids or []:
+        try:
+            fid = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if fid > 0 and fid not in ids:
+            ids.append(fid)
+    if not ids:
+        raise AppException("请选择要删除的信息", 400)
+    if len(ids) > MAX_BULK_DELETE:
+        raise AppException(f"单次最多批量删除 {MAX_BULK_DELETE} 条信息", 400)
+
+    rows = list(
+        db.scalars(
+            select(InfoFragment).where(
+                InfoFragment.user_id == user_id,
+                InfoFragment.id.in_(ids),
+            )
+        )
+    )
+    if not rows:
+        return 0
+    was_default = any(bool(row.is_default) and row.kind == "basic" for row in rows)
+    for row in rows:
+        db.delete(row)
+    if was_default:
+        db.flush()
+        _promote_next_default_basic(db, user_id)
+    db.commit()
+    return len(rows)
 
 
 def bulk_create(
@@ -518,9 +558,42 @@ def _flatten_value(value: Any) -> str:
     return str(value or "")
 
 
+_INTERN_WORD_RE = re.compile(r"\bintern(?:ship)?\b", re.IGNORECASE)
+_WORK_TITLE_WORD_RE = re.compile(r"\b(?:work|employment|career)\b", re.IGNORECASE)
+
+
+def _has_internship_keyword(text: str) -> bool:
+    return "实习" in text or bool(_INTERN_WORD_RE.search(text))
+
+
+def _is_internship_only_title(title: str) -> bool:
+    """判断模块标题是否明确专指实习（如「实习经历」「Internship」），排除「工作/实习经历」混排标题。"""
+    cleaned = str(title or "").strip()
+    if not cleaned or not _has_internship_keyword(cleaned):
+        return False
+    if "工作" in cleaned or _WORK_TITLE_WORD_RE.search(cleaned):
+        return False
+    return True
+
+
+def _resolve_work_item_kind(payload: dict[str, Any], section_title: str) -> str:
+    """简历内置 `work` 模块同时承载工作与实习，提取入库时按模块标题与岗位区分（岗位留空时才兜底看公司）。"""
+    if _is_internship_only_title(section_title):
+        return "internship"
+    position = str(payload.get("position") or "").strip()
+    if position:
+        return "internship" if _has_internship_keyword(position) else "work"
+    company = str(payload.get("company") or "")
+    if _has_internship_keyword(company):
+        return "internship"
+    return "work"
+
+
 def extract_from_resume(db: Session, user_id: int, resume: Resume) -> dict[str, int]:
     """把简历里已有的内容拆成原子信息（已存在的跳过）。"""
     data = resume.resume_data or {}
+    layout = data.get("layout") if isinstance(data.get("layout"), dict) else {}
+    section_titles = layout.get("section_titles") if isinstance(layout.get("section_titles"), dict) else {}
     candidates: list[tuple[str, dict[str, Any]]] = []
 
     basics = data.get("basics")
@@ -540,6 +613,7 @@ def extract_from_resume(db: Session, user_id: int, resume: Resume) -> dict[str, 
             )
         )
 
+    work_section_title = str(section_titles.get("work") or "")
     for section, kind in SECTION_TO_KIND.items():
         items = data.get(section)
         if not isinstance(items, list):
@@ -549,16 +623,26 @@ def extract_from_resume(db: Session, user_id: int, resume: Resume) -> dict[str, 
                 continue
             payload = {key: value for key, value in item.items() if key != "id"}
             if any(str(_flatten_value(value)).strip() for value in payload.values()):
-                candidates.append((kind, payload))
+                resolved_kind = _resolve_work_item_kind(payload, work_section_title) if section == "work" else kind
+                candidates.append((resolved_kind, payload))
 
     for section in data.get("custom_sections") or []:
         if not isinstance(section, dict):
             continue
+        section_id = str(section.get("id") or "")
+        section_title = str(section_titles.get(section_id) or section.get("title") or "")
         kind = PRESET_TO_KIND.get(str(section.get("preset_type") or ""), "custom")
+        if kind == "custom" and _is_internship_only_title(section_title):
+            kind = "internship"
         for item in section.get("items") or []:
             if not isinstance(item, dict):
                 continue
             payload = {key: value for key, value in item.items() if key != "id"}
+            if kind == "internship" and not str(payload.get("company") or "").strip() and str(payload.get("title") or "").strip():
+                # 通用自定义模块用 title/subtitle 存实习经历时，补映射到 company/position 以便归入实习经历分类。
+                payload["company"] = payload["title"]
+                if not str(payload.get("position") or "").strip() and str(payload.get("subtitle") or "").strip():
+                    payload["position"] = payload["subtitle"]
             if any(str(_flatten_value(value)).strip() for value in payload.values()):
                 candidates.append((kind, payload))
 

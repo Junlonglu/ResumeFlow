@@ -132,7 +132,7 @@ vitaflow/
 
 **信息库（原子信息）`info_fragments.py`**
 - 列表：`GET /info-fragments`（`kind` / `q` 关键词 / `tag` / `page` / `page_size`，返回 `items` + `total` + 各分类 `counts`）、`GET /info-fragments/meta`（分类定义、字段表、上限）
-- 写入：`POST /info-fragments`（指纹重复时合并；`basic` 按**身份**判重＝姓名 + 邮箱/手机，换求职方向不会再多一条）、`POST /info-fragments/bulk`（单次 30 条）、`PUT|DELETE /info-fragments/{id}`、`POST /info-fragments/{id}/default`（设为默认个人信息，同用户只有一条）
+- 写入：`POST /info-fragments`（指纹重复时合并；`basic` 按**身份**判重＝姓名 + 邮箱/手机，换求职方向不会再多一条）、`POST /info-fragments/bulk`（单次 30 条）、`POST /info-fragments/bulk-delete`（单次 50 条）、`PUT|DELETE /info-fragments/{id}`、`POST /info-fragments/{id}/default`（设为默认个人信息，同用户只有一条）
 - 流转：`POST /info-fragments/extract`（从指定简历提取，已存在跳过）、`POST /info-fragments/apply`（把若干条导入简历，返回最新 `resume_data` 与新增条目名；`overwrite_placeholders=true` 时基本信息里的模板示例值（Elliot / zhangsan@example.com）会被真实信息替换，用户自己填的值不动）
 
 **头像库 `avatars.py`**

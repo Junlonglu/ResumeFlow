@@ -478,7 +478,9 @@ const RESUME_MENU_HEIGHT = 150
 
 function openResumeMenu(event: MouseEvent, resumeId: number) {
   event.preventDefault()
-  const anchor = (event.currentTarget as HTMLElement) || null
+  const trigger = (event.currentTarget as HTMLElement) || null
+  // 锚到整行而不是「更多操作」按钮：鼠标移到右键菜单时 hover 按钮会隐藏，量到 0 会把确认气泡弹到左上角。
+  const anchor = (trigger?.closest("[data-resume-row]") as HTMLElement | null) || trigger
   let clientX = event.clientX
   let clientY = event.clientY
   if (clientX === 0 && clientY === 0 && anchor) {
@@ -669,6 +671,7 @@ async function commitRename(resumeId: number, sessionId: number) {
 
       <div v-for="item in store.resumeList" :key="item.id" class="mb-1">
         <div
+          data-resume-row
           class="group flex w-full items-center gap-1 rounded-md pr-1.5 transition-colors"
           :class="resumeRowClass(item.id)"
           @contextmenu.prevent.stop="openResumeMenu($event, item.id)"

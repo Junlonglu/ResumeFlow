@@ -25,6 +25,10 @@ class InfoFragmentBulkIn(BaseModel):
     items: list[InfoFragmentIn] = Field(default_factory=list)
 
 
+class InfoFragmentBulkDeleteIn(BaseModel):
+    fragment_ids: list[int] = Field(default_factory=list)
+
+
 class InfoFragmentExtractIn(BaseModel):
     resume_id: int
 

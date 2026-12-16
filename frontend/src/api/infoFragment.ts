@@ -83,6 +83,11 @@ export const updateInfoFragmentApi = (id: number, data: Partial<InfoFragmentInpu
 export const deleteInfoFragmentApi = (id: number) =>
   request.delete(`/info-fragments/${id}`)
 
+export const bulkDeleteInfoFragmentsApi = (fragmentIds: number[]) =>
+  request.post<{ deleted: number }, { deleted: number }>("/info-fragments/bulk-delete", {
+    fragment_ids: fragmentIds,
+  })
+
 /** 设为默认个人信息：同一用户只有一条，后端会把其它默认清掉。 */
 export const setDefaultInfoFragmentApi = (id: number) =>
   request.post<InfoFragment, InfoFragment>(`/info-fragments/${id}/default`)

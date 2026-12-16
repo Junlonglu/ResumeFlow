@@ -28,6 +28,7 @@ import Button from "@/components/ui/button/Button.vue"
 import Select from "@/components/ui/select/Select.vue"
 import {
   applyInfoFragmentsApi,
+  bulkDeleteInfoFragmentsApi,
   createInfoFragmentApi,
   deleteInfoFragmentApi,
   extractInfoFragmentsApi,
@@ -79,7 +80,7 @@ watch(activeKind, () => {
 
 let listSeq = 0
 
-async function loadList(expectedSeq?: number) {
+async function loadList(expectedSeq?: number, allowClamp = true) {
   const seq = expectedSeq ?? ++listSeq
   const result = await listInfoFragmentsApi({
     kind: activeKind.value || undefined,
@@ -88,6 +89,15 @@ async function loadList(expectedSeq?: number) {
     page_size: PAGE_SIZE,
   })
   if (seq !== listSeq) return
+  if (allowClamp && result.items.length === 0 && result.total > 0 && page.value > 1) {
+    // 跨页批量删除或筛选变化导致当前页越界时，自动夹紧到最后一页重拉，避免停在空页。
+    const lastPage = Math.max(1, Math.ceil(result.total / PAGE_SIZE))
+    if (lastPage < page.value) {
+      page.value = lastPage
+      await loadList(seq, false)
+      return
+    }
+  }
   items.value = result.items
   total.value = result.total
   counts.value = result.counts || {}
@@ -304,6 +314,8 @@ async function saveFragment() {
 // ---------------------------------------------------------------------------
 
 const deleteTarget = ref<InfoFragment | null>(null)
+const batchDeleteOpen = ref(false)
+const batchDeleting = ref(false)
 
 async function confirmDelete() {
   const target = deleteTarget.value
@@ -317,9 +329,29 @@ async function confirmDelete() {
     }
     showGlobalToast("信息已删除")
     deleteTarget.value = null
+    if (items.value.length <= 1 && page.value > 1) page.value -= 1
     await refresh()
   } catch (error) {
     showGlobalToast(errorMessage(error, "删除失败"), "error")
+  }
+}
+
+async function confirmBatchDelete() {
+  if (batchDeleting.value || !selectedIds.value.length) return
+  const ids = [...selectedIds.value]
+  batchDeleting.value = true
+  try {
+    const result = await bulkDeleteInfoFragmentsApi(ids)
+    const remainingOnPage = items.value.filter((item) => !ids.includes(item.id)).length
+    clearSelection()
+    batchDeleteOpen.value = false
+    if (remainingOnPage === 0 && page.value > 1) page.value -= 1
+    showGlobalToast(result.deleted ? `已删除 ${result.deleted} 条信息` : "没有可删除的信息")
+    await refresh()
+  } catch (error) {
+    showGlobalToast(errorMessage(error, "批量删除失败"), "error")
+  } finally {
+    batchDeleting.value = false
   }
 }
 
@@ -371,7 +403,7 @@ function toggleSelect(item: InfoFragment) {
     return
   }
   if (next.size >= MAX_BATCH_IMPORT) {
-    showGlobalToast(`单次最多批量导入 ${MAX_BATCH_IMPORT} 条信息`, "error")
+    showGlobalToast(`单次最多选择 ${MAX_BATCH_IMPORT} 条信息`, "error")
     return
   }
   next.set(item.id, item)
@@ -633,6 +665,17 @@ onUnmounted(() => window.clearTimeout(searchTimer))
               <Button type="button" variant="ghost" size="sm" class="h-8 px-2.5 text-xs" @click="clearSelection">
                 清空选择
               </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                class="h-8 border-red-200 px-3 text-xs text-red-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                :disabled="batchDeleting"
+                @click="batchDeleteOpen = true"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+                批量删除
+              </Button>
               <Button type="button" size="sm" class="h-8 px-3 text-xs" @click="openBatchImport">
                 <FileDown class="h-3.5 w-3.5" />
                 批量导入简历
@@ -878,5 +921,14 @@ onUnmounted(() => window.clearTimeout(searchTimer))
     :description="deleteTarget ? `「${deleteTarget.title}」将从信息库移除，已导入简历的内容不受影响。` : ''"
     @update:open="(value) => { if (!value) deleteTarget = null }"
     @confirm="confirmDelete"
+  />
+
+  <ConfirmDialog
+    :open="batchDeleteOpen"
+    :title="`删除已选的 ${selectedIds.length} 条信息？`"
+    description="这些信息将从信息库永久移除，已导入简历的内容不受影响。"
+    confirm-text="确认删除"
+    @update:open="(value) => { if (!value) batchDeleteOpen = false }"
+    @confirm="confirmBatchDelete"
   />
 </template>

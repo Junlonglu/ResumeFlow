@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, computed } from "vue"
+import { ref, watch, computed, nextTick } from "vue"
 import { ArrowLeft, ArrowRight, CircleCheck } from "lucide-vue-next"
 import AppDialog from "@/components/ui/dialog/AppDialog.vue"
 import Button from "@/components/ui/button/Button.vue"
@@ -27,6 +27,14 @@ const emit = defineEmits<{
 
 const step = ref(0)
 const answers = ref<string[]>([])
+const textareaRef = ref<HTMLTextAreaElement | null>(null)
+
+/** 去掉 AI 示例前的「例如：/示例：/比如：/e.g.」前缀，方便填入后直接修改。 */
+function extractHintTemplate(hint?: string | null): string {
+  const raw = String(hint || "").trim()
+  if (!raw) return ""
+  return raw.replace(/^(?:(?:例如|示例|比如|譬如|e\.g\.)\s*[:：]?|(?:如|example)\s*[:：])\s*/i, "").trim()
+}
 
 watch(
   () => props.open,
@@ -42,7 +50,27 @@ const total = computed(() => props.questions.length)
 /** 汇总步的下标等于问题数；0..total-1 是逐题视图。 */
 const isSummary = computed(() => step.value >= total.value)
 const current = computed(() => props.questions[step.value] || null)
+const currentHintTemplate = computed(() => extractHintTemplate(current.value?.hint))
+const canFillHint = computed(() => Boolean(currentHintTemplate.value && !(answers.value[step.value] || "").trim()))
 const answeredCount = computed(() => answers.value.filter((item) => item.trim()).length)
+
+function fillHintTemplate() {
+  if (!canFillHint.value || step.value >= total.value) return
+  answers.value[step.value] = currentHintTemplate.value
+  void nextTick(() => {
+    const el = textareaRef.value
+    if (!el) return
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+  })
+}
+
+function handleTextareaTab(event: KeyboardEvent) {
+  if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+  if (!canFillHint.value) return
+  event.preventDefault()
+  fillHintTemplate()
+}
 
 function goNext() {
   if (step.value < total.value) step.value += 1
@@ -97,11 +125,23 @@ function submit() {
 
       <p class="mt-4 text-sm font-medium leading-relaxed text-zinc-800">{{ current?.question }}</p>
       <textarea
+        ref="textareaRef"
         v-model="answers[step]"
         rows="4"
         :placeholder="current?.hint || '填写相关经历或材料，没有可留空'"
         class="mt-3 w-full resize-none rounded-lg border border-zinc-200 px-3 py-2.5 text-sm leading-relaxed text-zinc-800 placeholder:text-zinc-400 outline-none transition focus:border-zinc-900"
+        @keydown.tab="handleTextareaTab"
       ></textarea>
+      <div v-if="canFillHint" class="mt-2 flex items-center justify-end">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700"
+          @click="fillHintTemplate"
+        >
+          <kbd class="rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-mono text-xs leading-none text-zinc-500">Tab</kbd>
+          <span>填入示例后修改</span>
+        </button>
+      </div>
     </div>
 
     <!-- 汇总视图 -->

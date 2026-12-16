@@ -1031,7 +1031,7 @@ async function sendInitialPrompt() {
               :selected-ids="selectedDiffIds"
               :overrides="reviewOverrides"
               :optimized-data="pendingReviewMessage?.optimized_resume_data"
-              :applying="chatDecisionLoadingId === pendingReviewMessage?.id"
+              :applying="chatDecisionLoadingId !== null"
               :show-save-as="pendingIsJdMatch"
               @toggle="toggleReviewChange"
               @toggle-section="toggleReviewSection"
@@ -1147,7 +1147,7 @@ async function sendInitialPrompt() {
             <button
               type="button"
               class="rounded-md bg-zinc-900 px-2.5 py-1 font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-50"
-              :disabled="chatDecisionLoadingId === pendingReviewMessage.id || !selectedDiffIds.length"
+              :disabled="chatDecisionLoadingId !== null || !selectedDiffIds.length"
               @click="applySelectedReviewChanges"
             >
               应用修改

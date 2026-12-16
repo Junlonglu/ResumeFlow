@@ -53,7 +53,7 @@ def _resume(db, user_id: int = 1, resume_id: int = 1) -> Resume:
         resume_data=normalize_resume_document(
             {
                 "basics": {"name": "张三", "email": "a@b.com"},
-                "work": [{"company": "某公司", "position": "实习生", "highlights": ["完成 A 功能"]}],
+                "work": [{"company": "某公司", "position": "后端开发工程师", "highlights": ["完成 A 功能"]}],
                 "projects": [{"name": "简历系统", "role": "全栈"}],
                 "custom_sections": [
                     {
@@ -181,6 +181,25 @@ class FragmentServiceTest(unittest.TestCase):
         svc.delete_fragment(self.db, 1, row.id)
         self.assertEqual(svc.list_fragments(self.db, 1)[1], 0)
 
+    def test_bulk_delete_fragments_respects_user_isolation_and_default_basic(self):
+        b1, _ = svc.create_fragment(self.db, 1, "basic", {"name": "张三", "email": "a@b.com"})
+        b2, _ = svc.create_fragment(self.db, 1, "basic", {"name": "李四", "email": "c@d.com"})
+        p1, _ = svc.create_fragment(self.db, 1, "project", {"name": "项目一"})
+        other, _ = svc.create_fragment(self.db, 2, "project", {"name": "他人项目"})
+        self.assertTrue(b1.is_default)
+
+        deleted = svc.bulk_delete_fragments(self.db, 1, [b1.id, p1.id, other.id])
+        self.assertEqual(deleted, 2)
+        self.assertEqual(svc.list_fragments(self.db, 1)[1], 1)
+        # 他人条目不受影响
+        self.assertEqual(svc.list_fragments(self.db, 2)[1], 1)
+        # 删掉默认个人信息后自动接替
+        self.db.refresh(b2)
+        self.assertTrue(b2.is_default)
+
+        with self.assertRaises(Exception):
+            svc.bulk_delete_fragments(self.db, 1, [])
+
     def test_extract_from_resume(self):
         resume = _resume(self.db)
         result = svc.extract_from_resume(self.db, 1, resume)
@@ -202,6 +221,68 @@ class FragmentServiceTest(unittest.TestCase):
         basic = next(row for row in svc.list_fragments(self.db, 1, kind="basic", page_size=50)[0])
         self.assertNotIn("avatar", basic.payload)
         self.assertEqual(basic.payload.get("name"), "张三")
+
+    def test_extract_from_resume_distinguishes_internship_from_work(self):
+        resume = Resume(
+            id=11,
+            user_id=1,
+            title="校招简历",
+            language="zh-CN",
+            resume_data=normalize_resume_document(
+                {
+                    "basics": {"name": "李四", "email": "lisi@example.com"},
+                    "work": [
+                        {"company": "甲科技", "position": "后端开发实习生", "description": "参与接口开发"},
+                        {"company": "乙科技", "position": "Software Engineer Intern", "description": "Backend"},
+                        {"company": "丙科技", "position": "高级后端工程师", "description": "负责核心服务并指导 3 名实习生"},
+                        {"company": "实习僧", "position": "高级后端工程师", "description": "全职负责推荐系统"},
+                    ],
+                    "custom_sections": [
+                        {
+                            "id": "custom_intern",
+                            "title": "实习经历",
+                            "preset_type": "custom",
+                            "items": [{"title": "丁科技", "subtitle": "算法研发", "description": "模型训练"}],
+                        }
+                    ],
+                }
+            ),
+            template_id="tech",
+            template_config={"template_id": "tech"},
+        )
+        self.db.add(resume)
+        self.db.commit()
+
+        svc.extract_from_resume(self.db, 1, resume)
+        internships = svc.list_fragments(self.db, 1, kind="internship", page_size=50)[0]
+        works = svc.list_fragments(self.db, 1, kind="work", page_size=50)[0]
+        self.assertEqual({row.payload.get("company") for row in internships}, {"甲科技", "乙科技", "丁科技"})
+        self.assertEqual({row.payload.get("company") for row in works}, {"丙科技", "实习僧"})
+
+    def test_extract_from_resume_honors_internship_section_title(self):
+        resume = Resume(
+            id=12,
+            user_id=1,
+            title="实习简历",
+            language="zh-CN",
+            resume_data=normalize_resume_document(
+                {
+                    "basics": {"name": "王五", "email": "wangwu@example.com"},
+                    "work": [{"company": "星辰科技", "position": "后端研发", "description": "负责需求开发"}],
+                    "layout": {"section_titles": {"work": "实习经历"}},
+                }
+            ),
+            template_id="tech",
+            template_config={"template_id": "tech"},
+        )
+        self.db.add(resume)
+        self.db.commit()
+
+        svc.extract_from_resume(self.db, 1, resume)
+        internships = svc.list_fragments(self.db, 1, kind="internship", page_size=50)[0]
+        works = svc.list_fragments(self.db, 1, kind="work", page_size=50)[0]
+        self.assertEqual([row.payload.get("company") for row in internships], ["星辰科技"])
+        self.assertEqual(works, [])
 
     def test_merge_fragments_into_resume_appends_and_skips_duplicates(self):
         resume = _resume(self.db)
@@ -258,7 +339,7 @@ class FragmentServiceTest(unittest.TestCase):
         data["layout"] = {**(data.get("layout") or {}), "hidden_sections": ["work"]}
         resume.resume_data = data
         existing, _ = svc.create_fragment(
-            self.db, 1, "work", {"company": "某公司", "position": "实习生", "highlights": ["完成 A 功能"]}
+            self.db, 1, "work", {"company": "某公司", "position": "后端开发工程师", "highlights": ["完成 A 功能"]}
         )
 
         # 空库里「已在简历中」过去直接抛 400，前端按失败处理且不跳转，

@@ -14,6 +14,7 @@ from app.core.security import get_current_user
 from app.models.user import User
 from app.schemas.info_fragment import (
     InfoFragmentApplyIn,
+    InfoFragmentBulkDeleteIn,
     InfoFragmentBulkIn,
     InfoFragmentExtractIn,
     InfoFragmentIn,
@@ -125,6 +126,16 @@ def set_default_fragment(
     """把一条个人信息设为默认（自动补基本信息时取这一条）。"""
     row = svc.set_default_fragment(db, current_user.id, fragment_id)
     return success(svc.fragment_out(row), "已设为默认个人信息")
+
+
+@router.post("/bulk-delete")
+def bulk_delete_fragments(
+    payload: InfoFragmentBulkDeleteIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    deleted = svc.bulk_delete_fragments(db, current_user.id, payload.fragment_ids)
+    return success({"deleted": deleted}, f"已删除 {deleted} 条信息" if deleted else "没有可删除的信息")
 
 
 @router.delete("/{fragment_id}")

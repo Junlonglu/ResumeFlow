@@ -292,6 +292,23 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
     }
   }
 
+  /**
+   * 同步后端的 superseded 规则：同一会话里新提案落地、或某条简历提案被应用后，
+   * 更早的 pending 提案在库里已置 superseded；前端必须同步清掉，否则旧提案会复活回审阅台。
+   */
+  function markOtherPendingSuperseded(
+    bucket: ResumeChatStreamBucket,
+    keepMessageId: number | string | undefined,
+    onlyResumeChanges = false,
+  ) {
+    for (const item of bucket.messages) {
+      if (item.role !== "assistant" || item.id === keepMessageId) continue
+      if ((item.action_status || "none") !== "pending") continue
+      if (onlyResumeChanges && !item.optimized_resume_data) continue
+      item.action_status = "superseded"
+    }
+  }
+
   /** 回合落地：数据更新写入目标简历 bucket；弹窗/简历刷新等页面级副作用仅在仍停留在当前简历时触发。 */
   async function settleTurn(
     bucket: ResumeChatStreamBucket,
@@ -312,6 +329,9 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
         streaming: false,
         ...(preservedBilling ? { billing: preservedBilling } : {}),
       })
+      if (saved.action_status === "pending" && (saved.optimized_resume_data || saved.pending_info_fragments?.length)) {
+        markOtherPendingSuperseded(bucket, saved.id)
+      }
     } else if (assistant) {
       assistant.streaming = false
     }
@@ -626,6 +646,10 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
         mergedResumeData,
         action === "apply" ? options.currentRevision?.() : undefined,
       )
+      if (action === "apply" && response?.resume_data) {
+        // 先同步同会话其它带简历改动的旧 pending 为 superseded，再落当前状态，避免审阅台瞬间切回旧提案。
+        markOtherPendingSuperseded(bucket, message.id, true)
+      }
       if (response?.assistant_message) Object.assign(message, response.assistant_message)
       if (!isActiveView(targetResumeId)) return
       if (action === "apply" && response?.resume_data) await options.applyResumeSnapshot()
@@ -633,9 +657,16 @@ export function useResumeChatStream(options: ResumeChatStreamOptions) {
       options.onDecisionApplied?.(message, action, response)
     } catch (err: unknown) {
       if (isConflictError(err)) {
-        // 写入撞车：先把本地同步到最新版，否则用户重试还是同一个旧版本号。
-        if (isActiveView(targetResumeId)) await options.onRevisionConflict?.()
-        bucket.error = "简历已在别处更新，已同步最新内容，请重新应用"
+        const isRevisionConflict = Boolean(err.data && typeof err.data === "object" && "latest_revision" in err.data)
+        if (isRevisionConflict) {
+          // 写入撞车：先把本地同步到最新版，否则用户重试还是同一个旧版本号。
+          if (isActiveView(targetResumeId)) await options.onRevisionConflict?.()
+          bucket.error = "简历已在别处更新，已同步最新内容，请重新应用"
+        } else {
+          // 消息状态冲突（例如已被处理或已被更新方案取代）：重载消息对齐服务端状态，不误报简历冲突。
+          if (isActiveView(targetResumeId)) void load().catch(() => undefined)
+          bucket.error = errorMessage(err, "该修改状态已变更，已同步最新对话")
+        }
       } else {
         bucket.error = errorMessage(err, action === "apply" ? "修改写入失败" : "取消修改失败")
       }
