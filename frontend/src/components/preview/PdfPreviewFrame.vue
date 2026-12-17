@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { errorMessage } from "@/utils/errorText"
+import { loadPdfjs, preloadPdfjs } from "@/utils/pdfjsLoader"
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist/legacy/build/pdf.mjs"
-
-type PdfJsModule = typeof import("pdfjs-dist/legacy/build/pdf.mjs")
 
 const CSS_UNITS = 96 / 72
 
@@ -27,31 +26,12 @@ const canvasRefs = new Map<number, HTMLCanvasElement>()
 const pageCache = new Map<number, PDFPageProxy>()
 let pdfDoc: PDFDocumentProxy | null = null
 let loadSeq = 0
-let pdfjsPromise: Promise<PdfJsModule> | null = null
 let dragStartX = 0
 let dragStartY = 0
 let dragStartScrollLeft = 0
 let dragStartScrollTop = 0
 let scrollerResizeObserver: ResizeObserver | null = null
 let lastScrollerWidth = 0
-
-function loadPdfjs() {
-  if (!pdfjsPromise) {
-    pdfjsPromise = Promise.all([
-      import("pdfjs-dist/legacy/build/pdf.mjs"),
-      import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"),
-    ])
-      .then(([pdfjs, worker]) => {
-        pdfjs.GlobalWorkerOptions.workerSrc = worker.default
-        return pdfjs
-      })
-      .catch((err) => {
-        pdfjsPromise = null
-        throw err
-      })
-  }
-  return pdfjsPromise
-}
 
 function setCanvasRef(el: Element | null, pageNumber: number) {
   if (el instanceof HTMLCanvasElement) canvasRefs.set(pageNumber, el)
@@ -211,6 +191,8 @@ watch(
 )
 
 onMounted(() => {
+  // 切入 PDF 模式时立刻与后端 /preview-pdf 并行预加载 pdf.js 和 worker，避免串行等待。
+  preloadPdfjs()
   scrollerResizeObserver = new ResizeObserver(() => {
     const width = scroller.value?.clientWidth || 0
     if (width > 0 && width !== lastScrollerWidth) {

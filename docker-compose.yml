@@ -173,6 +173,10 @@ services:
     profiles: ["full"]
     <<: *backend-build
     container_name: vitaflow-backend
+    # 与 ai-service 一致覆盖 127.0.0.11 的上游 DNS，避免宿主机默认解析器解析阿里云 OSS 偶发 8s+ 超时
+    dns:
+      - 223.5.5.5
+      - 119.29.29.29
     ports:
       - "${BIND_HOST:-127.0.0.1}:${BACKEND_PORT:-8000}:8000"
     env_file:

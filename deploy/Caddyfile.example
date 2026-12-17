@@ -30,8 +30,12 @@ junlong.pro {
         }
     }
 
-    # 前端静态页面与其他请求
+    # 前端静态页面与其他请求（由 Caddy 统一做 zstd/gzip 压缩；
+    # 去掉发往上游的 Accept-Encoding，避免 Nginx 抢先 gzip 导致外层 zstd 失效）
     handle {
-        reverse_proxy 127.0.0.1:8080
+        encode zstd gzip
+        reverse_proxy 127.0.0.1:8080 {
+            header_up -Accept-Encoding
+        }
     }
 }

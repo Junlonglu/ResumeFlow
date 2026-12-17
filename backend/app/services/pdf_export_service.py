@@ -413,6 +413,11 @@ def _chromium_launch_options() -> dict:
             "--disable-setuid-sandbox",
             "--disable-dev-shm-usage",
             "--disable-gpu",
+            "--disable-background-networking",
+            "--disable-default-apps",
+            "--disable-extensions",
+            "--disable-sync",
+            "--no-first-run",
         ],
         "timeout": settings.pdf_render_timeout_ms,
     }
@@ -482,15 +487,20 @@ class _ChromiumRenderPool:
             worker.join(timeout=timeout)
 
     def _render_on_browser(self, browser, html: str, file_path: Path) -> None:
+        t0 = time.perf_counter()
         context = browser.new_context(viewport={"width": 1280, "height": 1800})
         try:
             page = context.new_page()
             page.set_default_timeout(settings.pdf_render_timeout_ms)
             page.route("**/*", _fulfill_uploaded_file_route)
-            # 去掉 wait_for_load_state("networkidle")（强制空等 500ms），改为等 load + 字体与图片就绪。
-            page.set_content(html, wait_until="load", timeout=settings.pdf_render_timeout_ms)
+            # 先切换 print 媒体再写入 HTML，避免先按 screen 布局再切换 print 触发二次重排。
             page.emulate_media(media="print")
+            # 去掉 wait_for_load_state("networkidle")（强制空等 500ms），改为等 load + 字体与图片就绪。
+            t_set = time.perf_counter()
+            page.set_content(html, wait_until="load", timeout=settings.pdf_render_timeout_ms)
+            t_assets = time.perf_counter()
             page.evaluate(_WAIT_ASSETS_JS)
+            t_pdf = time.perf_counter()
             # 使用 Chromium 原生 CSS @page 分页流（不传 margin，避免覆盖 @page / @page :first 页边距），
             # 保证多页 PDF 文本层零重复、可被 ATS 与 Ctrl+A 准确解析。
             page.pdf(
@@ -498,6 +508,15 @@ class _ChromiumRenderPool:
                 format="A4",
                 print_background=True,
                 prefer_css_page_size=True,
+            )
+            t_done = time.perf_counter()
+            logger.info(
+                "Chromium PDF 渲染完成：context_ms=%d set_content_ms=%d assets_ms=%d pdf_ms=%d total_ms=%d",
+                int((t_set - t0) * 1000),
+                int((t_assets - t_set) * 1000),
+                int((t_pdf - t_assets) * 1000),
+                int((t_done - t_pdf) * 1000),
+                int((t_done - t0) * 1000),
             )
         finally:
             try:
@@ -544,6 +563,7 @@ class _ChromiumRenderPool:
                 or not browser.is_connected()
             )
             if need_restart:
+                t_launch = time.perf_counter()
                 close_browser()
                 playwright = sync_playwright().start()
                 try:
@@ -553,6 +573,7 @@ class _ChromiumRenderPool:
                     raise
                 launch_key = desired_key
                 renders_since_launch = 0
+                logger.info("常驻 Chromium 冷启动完成：launch_ms=%d", int((time.perf_counter() - t_launch) * 1000))
             return browser, not need_restart
 
         try:
@@ -693,12 +714,14 @@ def get_pdf_path(resume: Union[Resume, ResumeRenderSource]) -> Path:
         )
         errors = []
         rendered_path: Path | None = None
+        rendered_by = ""
         for renderer, file_path in candidates:
             tmp_path = file_path.with_suffix(f".{uuid4().hex}.tmp")
             try:
                 _render_pdf_file(renderer, html, tmp_path)
                 tmp_path.replace(file_path)
                 rendered_path = file_path
+                rendered_by = renderer
                 break
             except AppException:
                 raise
@@ -709,6 +732,11 @@ def get_pdf_path(resume: Union[Resume, ResumeRenderSource]) -> Path:
                 tmp_path.unlink(missing_ok=True)
 
         if rendered_path is not None:
+            try:
+                size_kb = rendered_path.stat().st_size / 1024.0
+            except OSError:
+                size_kb = -1.0
+            logger.info("PDF 生成完成：resume_id=%s renderer=%s size_kb=%.1f", source.id, rendered_by, size_kb)
             try:
                 _cleanup_old_cached_pdfs(source.id, rendered_path)
             except OSError:

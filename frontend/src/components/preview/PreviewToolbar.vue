@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed } from "vue"
+import { computed, onBeforeUnmount } from "vue"
 import { ArrowLeft, FileCheck2, Maximize2, Minimize2, RefreshCw, ZoomIn, ZoomOut } from "lucide-vue-next"
+import { preloadPdfjs } from "@/utils/pdfjsLoader"
 
 const props = withDefaults(
   defineProps<{
@@ -29,6 +30,31 @@ defineEmits<{
 }>()
 
 const percent = computed(() => Math.round(props.scale * 100))
+
+let preloadTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelPdfPreload() {
+  if (preloadTimer !== null) {
+    clearTimeout(preloadTimer)
+    preloadTimer = null
+  }
+}
+
+function schedulePdfPreload() {
+  cancelPdfPreload()
+  // 鼠标短暂停留后再预加载，避免从工具栏划过时误触发大体积 pdf.js 下载。
+  preloadTimer = setTimeout(() => {
+    preloadTimer = null
+    preloadPdfjs()
+  }, 150)
+}
+
+function preloadPdfjsNow() {
+  cancelPdfPreload()
+  preloadPdfjs()
+}
+
+onBeforeUnmount(cancelPdfPreload)
 </script>
 
 <template>
@@ -57,6 +83,10 @@ const percent = computed(() => Math.round(props.scale * 100))
               type="button"
               class="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 whitespace-nowrap"
               title="生成与最终导出完全一致的 PDF，导出前可点此核对分页与排版"
+              @pointerenter="schedulePdfPreload"
+              @pointerleave="cancelPdfPreload"
+              @pointerdown="preloadPdfjsNow"
+              @focus="preloadPdfjsNow"
               @click="$emit('update:mode', 'pdf')"
             >
               <FileCheck2 class="h-3.5 w-3.5 shrink-0 text-zinc-500" stroke-width="1.75" />
