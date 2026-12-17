@@ -76,6 +76,7 @@ export function settleResumePageBreaks(doc: Document | null | undefined): void {
   if (!page) return
   const pageHeight = pageHeightPx(doc)
   const metrics = pageMetrics(page, pageHeight)
+  const view = page.ownerDocument.defaultView || window
   const targets = Array.from(doc.querySelectorAll<HTMLElement>(PAGE_BREAK_SELECTORS))
   targets.forEach((el) => {
     el.style.marginTop = ""
@@ -87,9 +88,23 @@ export function settleResumePageBreaks(doc: Document | null | undefined): void {
     const top = rect.top - pageRect.top
     if (top < 0) return
     const rest = distanceToContentBottom(top, metrics)
-    const guardHeight = Math.min(rect.height, 72)
+    // <li> 在 @media print 中带 break-inside: avoid，多行要点若被 72px 上限截断会造成页底半行裁切；
+    // 在单块高度不超过单页正文 45% 时按真实高度避让，保持屏幕预览与 PDF 分页一致。
+    const isAtomicListItem = el.tagName === "LI"
+    const guardHeight = isAtomicListItem
+      ? Math.min(rect.height, metrics.contentHeight * 0.45)
+      : Math.min(rect.height, 72)
     if (rest > 0 && rest < guardHeight + 8) {
-      el.style.marginTop = `${rest + 1}px`
+      const baseMarginTop = Number.parseFloat(view.getComputedStyle(el).marginTop) || 0
+      const targetMargin = baseMarginTop + rest + 1
+      el.style.marginTop = `${targetMargin}px`
+      // 若与上一兄弟元素的 margin-bottom 发生外边距折叠，仅在确认相对 page 实际产生位移且差值有界时补足，
+      // 防止与父容器外边距折叠导致 marginTop 翻倍。
+      const afterTop = el.getBoundingClientRect().top - page.getBoundingClientRect().top
+      const shortfall = top + rest + 1 - afterTop
+      if (afterTop > top + 0.5 && shortfall > 0.5 && shortfall < rest) {
+        el.style.marginTop = `${targetMargin + shortfall}px`
+      }
     }
   })
 }

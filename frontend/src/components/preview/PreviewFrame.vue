@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { settleResumePageBreaks } from "@/utils/resumePagination"
+import { injectResumePreviewScreenStyle } from "@/utils/resumePreviewHtml"
 
 const props = defineProps<{ html: string; scale: number }>()
 const emit = defineEmits<{ "page-count-change": [count: number] }>()
@@ -24,6 +25,7 @@ interface PageMetrics {
 
 const measureFrame = ref<HTMLIFrameElement | null>(null)
 const scroller = ref<HTMLDivElement | null>(null)
+const pageFrameRefs = new Map<number, HTMLIFrameElement>()
 const dragging = ref(false)
 const pageSlices = ref<PageSlice[]>([{ index: 0, sourceTopMm: 0, viewportTopMm: 0, viewportHeightMm: 297 }])
 const shellStyle = computed(() => ({
@@ -35,12 +37,15 @@ let outerResizeObserver: ResizeObserver | null = null
 let frameResizeObserver: ResizeObserver | null = null
 let frameMutationObserver: MutationObserver | null = null
 let scheduledUpdate = 0
+let scheduledScaleSync = 0
 const pendingTimers = new Set<number>()
 let dragStartX = 0
 let dragStartY = 0
 let dragStartScrollLeft = 0
 let dragStartScrollTop = 0
 let lastScrollerWidth = 0
+let unmounted = false
+let settlingMeasure = false
 
 function handleViewportChange() {
   scheduleUpdatePageCount([0, 120, 360])
@@ -52,30 +57,54 @@ function clearPendingTimers() {
   pendingTimers.clear()
 }
 
+function setPageFrameRef(el: Element | null, index: number) {
+  if (el instanceof HTMLIFrameElement) {
+    pageFrameRefs.set(index, el)
+  } else {
+    pageFrameRefs.delete(index)
+  }
+}
+
+function syncVisiblePageBreaks() {
+  pageFrameRefs.forEach((frame) => {
+    const doc = frame.contentDocument
+    if (doc?.body) settleResumePageBreaks(doc)
+  })
+}
+
+function settleMeasureDoc(doc: Document) {
+  settlingMeasure = true
+  try {
+    settleResumePageBreaks(doc)
+  } finally {
+    // 清空分页避让写 marginTop 产生的 style 变更记录，防止 MutationObserver 自触发死循环。
+    frameMutationObserver?.takeRecords()
+    settlingMeasure = false
+  }
+}
+
 function patchHtml(page?: PageSlice) {
   const transform = page ? `transform: translateY(-${page.sourceTopMm}mm);` : ""
   const overflow = page ? "hidden" : "visible"
-  const style = `
-    <style>
-      @media screen {
-        html, body {
-          width: 210mm !important;
-          margin: 0 !important;
-          overflow: ${overflow} !important;
-          background: white !important;
-        }
-        .resume-page {
-          width: 210mm !important;
-          min-height: 297mm !important;
-          margin: 0 !important;
-          box-shadow: none !important;
-          ${transform}
-          transform-origin: top left;
-        }
+  return injectResumePreviewScreenStyle(
+    props.html,
+    `
+      html, body {
+        width: 210mm !important;
+        margin: 0 !important;
+        overflow: ${overflow} !important;
+        background: white !important;
       }
-    </style>
-  `
-  return props.html.includes("</head>") ? props.html.replace("</head>", `${style}</head>`) : `${style}${props.html}`
+      .resume-page {
+        width: 210mm !important;
+        min-height: 297mm !important;
+        margin: 0 !important;
+        box-shadow: none !important;
+        ${transform}
+        transform-origin: top left;
+      }
+    `,
+  )
 }
 
 function pageViewportStyle(page: PageSlice) {
@@ -222,10 +251,11 @@ function sameSlices(a: PageSlice[], b: PageSlice[]) {
 }
 
 function updatePageCount() {
+  if (unmounted) return
   const frame = measureFrame.value
   const doc = frame?.contentDocument
   if (!frame || !doc || !doc.body || !isScrollerVisible()) return
-  settleResumePageBreaks(doc)
+  settleMeasureDoc(doc)
   const pageHeight = pageHeightPx(doc)
   const page = doc.querySelector(".resume-page") as HTMLElement | null
   if (!pageHeight || !page) return
@@ -246,6 +276,8 @@ function updatePageCount() {
   } else {
     emit("page-count-change", slices.length)
   }
+  // 字体异步加载或内容重排后同步已挂载的可见页，防止第 1 页与第 2 页分页避让不一致导致重复或截断。
+  syncVisiblePageBreaks()
 }
 
 function scheduleUpdatePageCount(delays = [0, 80, 180, 420, 900]) {
@@ -272,17 +304,29 @@ function onMeasureLoad() {
   cleanupFrameObservers()
   const doc = measureFrame.value?.contentDocument
   if (doc) {
-    settleResumePageBreaks(doc)
+    settleMeasureDoc(doc)
     frameResizeObserver = new ResizeObserver(() => scheduleUpdatePageCount([60, 240]))
-    frameMutationObserver = new MutationObserver(() => scheduleUpdatePageCount([60, 240]))
+    frameMutationObserver = new MutationObserver(() => {
+      if (settlingMeasure) return
+      scheduleUpdatePageCount([60, 240])
+    })
     frameResizeObserver.observe(doc.documentElement)
     if (doc.body) {
       frameResizeObserver.observe(doc.body)
       frameMutationObserver.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true })
       Array.from(doc.images || []).forEach((image) => {
-        if (!image.complete) image.addEventListener("load", () => scheduleUpdatePageCount([0, 120, 360]), { once: true })
+        if (!image.complete) {
+          image.addEventListener("load", () => {
+            if (unmounted || measureFrame.value?.contentDocument !== doc) return
+            scheduleUpdatePageCount([0, 120, 360])
+          }, { once: true })
+        }
       })
     }
+    doc.fonts?.ready.then(() => {
+      if (unmounted || measureFrame.value?.contentDocument !== doc) return
+      scheduleUpdatePageCount([0, 60])
+    }).catch(() => undefined)
   }
   scheduleUpdatePageCount()
 }
@@ -291,10 +335,17 @@ function onPageFrameLoad(event: Event) {
   const frame = event.target as HTMLIFrameElement | null
   const doc = frame?.contentDocument
   if (!doc) return
+  const runSettle = () => {
+    if (unmounted || frame.contentDocument !== doc) return
+    if (doc.body) settleResumePageBreaks(doc)
+  }
   window.requestAnimationFrame(() => {
-    settleResumePageBreaks(doc)
-    window.requestAnimationFrame(() => settleResumePageBreaks(doc))
+    runSettle()
+    window.requestAnimationFrame(runSettle)
   })
+  doc.fonts?.ready.then(() => {
+    window.requestAnimationFrame(runSettle)
+  }).catch(() => undefined)
 }
 
 function handleWheel(event: WheelEvent) {
@@ -309,7 +360,7 @@ function handleWheel(event: WheelEvent) {
 
 function startDrag(event: PointerEvent) {
   const el = scroller.value
-  if (!el || event.button !== 0) return
+  if (!el || event.button !== 0 || event.pointerType === "touch") return
   dragging.value = true
   dragStartX = event.clientX
   dragStartY = event.clientY
@@ -360,6 +411,11 @@ watch(
 watch(
   () => props.scale,
   () => {
+    // 仅在下一帧同步可见页分页避让，避免清空 outerResizeObserver 的补算定时器或重跑全量测高。
+    window.cancelAnimationFrame(scheduledScaleSync)
+    scheduledScaleSync = window.requestAnimationFrame(() => {
+      if (!unmounted) syncVisiblePageBreaks()
+    })
     void centerHorizontal()
   },
 )
@@ -382,7 +438,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
+  pageFrameRefs.clear()
   window.cancelAnimationFrame(scheduledUpdate)
+  window.cancelAnimationFrame(scheduledScaleSync)
   clearPendingTimers()
   outerResizeObserver?.disconnect()
   cleanupFrameObservers()
@@ -393,46 +452,50 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div
-    ref="scroller"
-    class="h-full overflow-auto bg-[#eef0f4] p-3 sm:p-8 pb-24 md:pb-8 thin-scrollbar select-none"
-    :class="dragging ? 'cursor-grabbing' : 'cursor-grab'"
-    @wheel.capture="handleWheel"
-    @pointerdown="startDrag"
-    @pointermove="moveDrag"
-    @pointerup="stopDrag"
-    @pointercancel="stopDrag"
-    @pointerleave="stopDrag"
-  >
+  <div class="relative min-h-0 flex-1 overflow-hidden">
+    <!-- 放在滚动容器外层，避免 210mm × 297mm 的测量 iframe 撑大移动端的 scrollWidth / scrollHeight -->
     <iframe
       ref="measureFrame"
-      class="pointer-events-none absolute h-[297mm] w-[210mm] opacity-0"
+      class="pointer-events-none absolute left-0 top-0 h-[297mm] w-[210mm] opacity-0"
       scrolling="no"
       sandbox="allow-same-origin"
       :srcdoc="patchHtml()"
       @load="onMeasureLoad"
     />
-    <div class="preview-page-rail" :style="{ gap: `${12 * scale}px` }">
-      <template v-for="(page, i) in pageSlices" :key="page.index">
-        <div v-if="i > 0" class="pointer-events-none flex select-none items-center justify-center text-zinc-400/50 tracking-wider" :style="{ fontSize: `${11 * scale}px` }">
-          <svg class="mr-1" :style="{ width: `${14 * scale}px`, height: `${14 * scale}px` }" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          Tips: 内容被截断时调小边距或行高
-        </div>
-        <div class="relative overflow-hidden bg-white shadow-wb-popup" :style="shellStyle">
-          <div class="absolute left-0 overflow-hidden" :style="pageViewportStyle(page)">
-            <iframe
-              class="pointer-events-none origin-top-left border-0 bg-white"
-              scrolling="no"
-              sandbox="allow-same-origin"
-              :srcdoc="patchHtml(page)"
-              :style="{ width: '210mm', height: '297mm', transform: `scale(${scale})` }"
-              @load="onPageFrameLoad"
-            />
+    <div
+      ref="scroller"
+      class="h-full overflow-auto bg-[#eef0f4] p-3 pb-6 sm:p-8 thin-scrollbar select-none"
+      :class="dragging ? 'cursor-grabbing' : 'cursor-grab'"
+      @wheel.capture="handleWheel"
+      @pointerdown="startDrag"
+      @pointermove="moveDrag"
+      @pointerup="stopDrag"
+      @pointercancel="stopDrag"
+      @pointerleave="stopDrag"
+    >
+      <div class="preview-page-rail" :style="{ gap: `${12 * scale}px` }">
+        <template v-for="(page, i) in pageSlices" :key="page.index">
+          <div v-if="i > 0" class="pointer-events-none flex select-none items-center justify-center text-zinc-400/50 tracking-wider" :style="{ fontSize: `${11 * scale}px` }">
+            <svg class="mr-1" :style="{ width: `${14 * scale}px`, height: `${14 * scale}px` }" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            Tips: 内容被截断时调小边距或行高
           </div>
-        </div>
-      </template>
+          <div class="relative overflow-hidden bg-white shadow-wb-popup" :style="shellStyle">
+            <div class="absolute left-0 overflow-hidden" :style="pageViewportStyle(page)">
+              <iframe
+                :ref="(el) => setPageFrameRef(el as Element | null, page.index)"
+                class="pointer-events-none origin-top-left border-0 bg-white"
+                scrolling="no"
+                sandbox="allow-same-origin"
+                :srcdoc="patchHtml(page)"
+                :style="{ width: '210mm', height: '297mm', transform: `scale(${scale})` }"
+                @load="onPageFrameLoad"
+              />
+            </div>
+          </div>
+        </template>
+      </div>
     </div>
   </div>
 </template>

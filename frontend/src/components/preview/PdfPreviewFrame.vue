@@ -69,7 +69,7 @@ function handleWheel(event: WheelEvent) {
 
 function startDrag(event: PointerEvent) {
   const el = scroller.value
-  if (!el || event.button !== 0) return
+  if (!el || event.button !== 0 || event.pointerType === "touch") return
   if ((event.target as HTMLElement | null)?.closest("button, a, input, select, textarea")) return
   dragging.value = true
   dragStartX = event.clientX
@@ -231,7 +231,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="scroller"
-    class="relative h-full overflow-auto bg-[#eef0f4] p-3 sm:p-8 pb-24 md:pb-8 thin-scrollbar select-none"
+    class="relative h-full overflow-auto bg-[#eef0f4] p-3 pb-6 sm:p-8 thin-scrollbar select-none"
     :class="dragging ? 'cursor-grabbing' : 'cursor-grab'"
     @wheel.capture="handleWheel"
     @pointerdown="startDrag"

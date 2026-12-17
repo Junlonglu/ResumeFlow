@@ -56,7 +56,7 @@ export function useResumePreview(options: ResumePreviewOptions) {
 
   function zoomPreview(delta: number) {
     const next = Number((previewScale.value + delta).toFixed(2))
-    editor.setPreviewScale(Math.min(1.5, Math.max(0.4, next)))
+    editor.setPreviewScale(Math.min(1.5, Math.max(0.35, next)))
   }
 
   // 预览栏可能因为加载态晚于 mounted 出现，用 watch 绑定 ref 更稳。

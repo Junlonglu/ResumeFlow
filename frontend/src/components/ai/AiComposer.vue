@@ -448,7 +448,7 @@ const turnEstimate = computed(() => {
         :disabled="loading"
         ghost
         size="sm"
-        class="!h-9 w-auto min-w-0 max-w-[200px] rounded-lg hover:bg-zinc-100"
+        class="!h-9 w-auto min-w-0 max-w-[145px] sm:max-w-[200px] rounded-lg hover:bg-zinc-100"
         @change="(value) => emit('update:selectedModelId', value || null)"
       />
       <span v-else class="px-2 text-[13px] text-zinc-400">默认模型</span>

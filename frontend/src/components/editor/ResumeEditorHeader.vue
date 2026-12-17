@@ -134,7 +134,7 @@ onUnmounted(() => {
     </Button>
 
     <div class="flex items-center gap-1.5 md:gap-3 flex-1 min-w-0">
-      <div class="group relative inline-grid items-center min-w-[40px] max-w-[140px] sm:max-w-[400px]">
+      <div class="group relative inline-grid items-center min-w-[40px] max-w-[200px] sm:max-w-[400px]">
         <span class="col-start-1 row-start-1 invisible whitespace-pre pl-1 md:pl-2 pr-6 md:pr-8 py-1 border border-transparent text-[14px] sm:text-[18px] font-semibold tracking-tight overflow-hidden">{{ title || '无标题简历' }}</span>
         <input
           :value="title"

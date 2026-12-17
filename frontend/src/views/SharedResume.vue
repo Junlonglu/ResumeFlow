@@ -5,6 +5,7 @@ import { useRoute } from "vue-router"
 import { AlertCircle, Clock3, Maximize2, Minus, Plus, Printer } from "lucide-vue-next"
 import BrandLogo from "@/components/common/BrandLogo.vue"
 import { getPublicSharedResumeApi, type PublicSharedResume } from "@/api/resume"
+import { injectResumePreviewScreenStyle } from "@/utils/resumePreviewHtml"
 
 const route = useRoute()
 const loading = ref(true)
@@ -22,33 +23,29 @@ let frameResizeObserver: ResizeObserver | null = null
 const patchedHtml = computed(() => {
   const html = sharedResume.value?.html || ""
   if (!html) return ""
-  const style = `
-    <style>
-      @media screen {
-        html, body {
-          width: 210mm !important;
-          height: auto !important;
-          min-height: 0 !important;
-          margin: 0 !important;
-          overflow: hidden !important;
-          background: transparent !important;
-        }
-        .resume-page {
-          width: 210mm !important;
-          height: auto !important;
-          min-height: 0 !important;
-          max-height: none !important;
-          margin: 0 !important;
-          box-shadow: none !important;
-          overflow: visible !important;
-        }
-      }
-    </style>
-  `
   const withoutScripts = html.replace(/<script[\s\S]*?<\/script>/gi, "")
-  return withoutScripts.includes("</head>")
-    ? withoutScripts.replace("</head>", `${style}</head>`)
-    : `${style}${withoutScripts}`
+  return injectResumePreviewScreenStyle(
+    withoutScripts,
+    `
+      html, body {
+        width: 210mm !important;
+        height: auto !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        overflow: hidden !important;
+        background: transparent !important;
+      }
+      .resume-page {
+        width: 210mm !important;
+        height: auto !important;
+        min-height: 0 !important;
+        max-height: 999999px !important;
+        margin: 0 !important;
+        box-shadow: none !important;
+        overflow: visible !important;
+      }
+    `,
+  )
 })
 
 const expireLabel = computed(() => {
@@ -78,7 +75,7 @@ function updateFrameSize() {
 }
 
 function adjustZoom(delta: number) {
-  const next = Math.min(1.5, Math.max(0.5, Number((frameScale.value + delta).toFixed(2))))
+  const next = Math.min(1.5, Math.max(0.35, Number((frameScale.value + delta).toFixed(2))))
   zoomMode.value = "manual"
   manualScale.value = next
   updateFrameSize()
@@ -155,7 +152,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-zinc-100 disabled:opacity-40"
-              :disabled="frameScale <= 0.5"
+              :disabled="frameScale <= 0.35"
               aria-label="缩小简历"
               @click="adjustZoom(-0.1)"
             >

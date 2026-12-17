@@ -1225,7 +1225,7 @@ async function sendInitialPrompt() {
     <div
       v-if="isMobile"
       data-compact-bottom-nav
-      class="shrink-0 select-none border-t border-zinc-200/70 bg-white px-3 py-1.5"
+      class="shrink-0 select-none border-t border-zinc-200/70 bg-white px-3 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
     >
       <div class="mx-auto flex w-full max-w-[300px] items-center gap-1">
         <button

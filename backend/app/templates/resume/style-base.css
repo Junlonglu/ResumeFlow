@@ -78,6 +78,21 @@
 }
 
 * { box-sizing: border-box; }
+@media screen {
+  /* 阻断移动端浏览器（如夸克/UC U4、Android WebView）的桌面页自动折行与 Font Boosting */
+  html, body {
+    -webkit-text-size-adjust: none;
+    text-size-adjust: none;
+  }
+  .resume-page,
+  .resume-page p,
+  .resume-page li,
+  .resume-page div {
+    -webkit-text-size-adjust: none;
+    text-size-adjust: none;
+    max-height: 999999px;
+  }
+}
 html, body, .resume-page, .resume-page * {
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
